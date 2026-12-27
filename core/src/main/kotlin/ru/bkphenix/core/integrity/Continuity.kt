@@ -89,6 +89,10 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
     private var lastFixAccepted = 0L
     private var lastFixPoint: GeoPoint? = null
     private var warmupUntil = Long.MIN_VALUE
+    private var acceptedStreak = 0
+
+    /** ГНСС несколько эпох подряд принималась без скачка: грубую соту можно считать выбросом базы. */
+    public val gnssContinuous: Boolean get() = acceptedStreak >= CONTINUOUS_EPOCHS
 
     /** GNSS восстановлена после отсева, но независимый источник её ещё не подтвердил. */
     public val unconfirmedRecovery: Boolean get() = unconfirmed
@@ -103,6 +107,7 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
         lastFixMillis = Long.MIN_VALUE
         lastFixPoint = null
         warmupUntil = Long.MIN_VALUE
+        acceptedStreak = 0
         clearStreak()
     }
 
@@ -136,11 +141,13 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
                 // отсеивались, lastMillis «старел», и перезапуск фильтра принимал поддельную точку в 20 км.
                 dropped = gnssGroup
                 raise(nowMillis, blockedReset)
+                acceptedStreak = 0
                 if (recover(gnss, independent, nowMillis) && !contradicted(gnss, observations)) {
                     init(gnss, nowMillis)
                     dropped = emptyList()
                     clearStreak()
                     unconfirmed = independent.isEmpty()
+                    acceptedStreak = 1
                 }
             } else if (o == null && contradicted(gnss, observations)) {
                 // Холодный старт (поездки 04–05.11.2026, Mate 70 и DOOGEE): первый фикс после включения
@@ -151,8 +158,10 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
                 val d = observations.filter { isOtherWitness(it, gnss) }.minOf { gnss.point.distanceTo(it.point) }
                 raise(nowMillis, "GNSS при старте в ${d.toInt()} м от других источников")
                 rejectStreak = 0
+                acceptedStreak = 0
             } else if (o == null || gapReset) {
                 init(gnss, nowMillis)
+                acceptedStreak = 1
             } else {
                 // Время — по меткам фиксов, а не по эпохам: возраст фикса гуляет на 0.3–0.7 с, и на 74 км/ч
                 // разница эпох и фиксов давала «скачок» = скорость × 1 с в 2036 эпохах из 3860 (08.11, 12:38).
@@ -198,7 +207,11 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
                     clearStreak()
                     lastMillis = nowMillis
                     lastFixAccepted = fixTime(gnss, nowMillis)
-                } else if (recover(gnss, independent, nowMillis) && !contradicted(gnss, observations)) {
+                    acceptedStreak++
+                } else {
+                    acceptedStreak = 0
+                }
+                if (dropped.isNotEmpty() && recover(gnss, independent, nowMillis) && !contradicted(gnss, observations)) {
                     // Фильтр застрял на старом состоянии: GNSS N эпох подряд движется правдоподобно
                     // и согласуется с независимыми источниками — перезапуск, тревога держится holdMillis.
                     init(gnss, nowMillis)
@@ -206,6 +219,7 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
                     clearStreak()
                     // Без независимых свидетелей восстановление держится только на самой GNSS.
                     unconfirmed = independent.isEmpty()
+                    acceptedStreak = 1
                 }
             }
             // CUSUM — только по абсолютным источникам, не связанным с GNSS: счисление дрейфует и
@@ -329,7 +343,12 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
             val c = min(2 * config.cusumH, max(0.0, (cusums[group] ?: 0.0) + z - config.cusumK))
             cusums[group] = c
             if (c > config.cusumH) {
-                raise(lastMillis, "Плавный увод GNSS от независимого источника «${group.displayName}» (CUSUM ${c.toInt()})")
+                // Грубая сота в десятках км от непрерывной ГНСС — ошибка базы, не увод ГНСС.
+                val cellOutlier = group == SourceGroup.CELLULAR &&
+                    gnss.point.distanceTo(GeoPoint(lat, lon)) > ru.bkphenix.core.radio.CellOutlierFilter.OUTLIER_M
+                if (!cellOutlier) {
+                    raise(lastMillis, "Плавный увод GNSS от независимого источника «${group.displayName}» (CUSUM ${c.toInt()})")
+                }
             }
         }
         cusum = cusums.values.maxOrNull() ?: 0.0
@@ -383,5 +402,6 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
         const val INITIAL_SPEED_SIGMA = 30.0
         const val WITNESS_MAX_AGE_MILLIS = 120_000L
         const val MAX_FIX_AGE_MILLIS = 30_000L
+        const val CONTINUOUS_EPOCHS = 5
     }
 }

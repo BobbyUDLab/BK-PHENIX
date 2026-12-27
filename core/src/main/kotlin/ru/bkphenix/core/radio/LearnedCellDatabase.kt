@@ -63,9 +63,8 @@ public class LearnedCellDatabase(
     public val size: Int get() = cells.size
 
     override fun find(measurement: CellMeasurement): CellTowerRecord? {
-        CellKey.of(measurement)?.let { k -> cells[k]?.takeIf { it.n >= MIN_SAMPLES }?.let { return it.record(MIN_RANGE_M) } }
-        CellKey.siteOf(measurement)?.let { k -> cells[k]?.takeIf { it.n >= MIN_SAMPLES }?.let { return it.record(SITE_MIN_RANGE_M) } }
-        return fallback.find(measurement)
+        val now = cells.values.maxOfOrNull { it.lastAt } ?: return fallback.find(measurement)
+        return find(measurement, now)
     }
 
     /**
@@ -74,6 +73,7 @@ public class LearnedCellDatabase(
      */
     public fun learn(measurements: List<CellMeasurement>, point: GeoPoint, accuracyM: Double, timestampMillis: Long): Int {
         if (accuracyM > MAX_ACCURACY_M) return 0
+        prune(timestampMillis)
         var learned = 0
         for (m in measurements) {
             if ((m.ageMillis ?: 0) > CellLocator.MAX_AGE_MS) continue
@@ -141,7 +141,7 @@ public class LearnedCellDatabase(
             if (a == null || a.n == 0) { cells[k] = b; return@forEachLine }
             val kx = M_PER_DEG * cos(a.lat * PI / 180)
             val dE = (b.lon - a.lon) * kx; val dN = (b.lat - a.lat) * M_PER_DEG
-            if (a.n >= MIN_SAMPLES && b.n >= MIN_SAMPLES && hypot(dE, dN) > max(CONFLICT_MIN_M, 4 * max(a.rms, b.rms))) {
+            if (trusted(a) && trusted(b) && hypot(dE, dN) > max(CONFLICT_MIN_M, 4 * max(a.rms, b.rms))) {
                 if (b.lastAt > a.lastAt) cells[k] = b  // сота переехала — берём более свежее знание
                 return@forEachLine
             }
@@ -164,6 +164,41 @@ public class LearnedCellDatabase(
         public const val CONFLICT_MIN_M: Double = 3_000.0
         /** Учимся только по точке не хуже этой точности. */
         public const val MAX_ACCURACY_M: Double = 30.0
+        /** Сота без наблюдений дольше этого срока не отвечает и удаляется при следующем обучении. */
+        public const val MAX_AGE_MS: Long = 30L * 24 * 60 * 60 * 1000
+        /** После половины срока доверия радиус растёт: старое знание грубее. */
+        public const val AGE_SOFTEN_MS: Long = 14L * 24 * 60 * 60 * 1000
         private const val M_PER_DEG = 111_320.0
+    }
+
+    /** Зрелая и не просроченная запись. Возраст считается от последнего наблюдения. */
+    private fun trusted(s: Stat, nowMillis: Long = s.lastAt): Boolean =
+        s.n >= MIN_SAMPLES && (nowMillis - s.lastAt) <= MAX_AGE_MS
+
+    /**
+     * Поиск с текущим временем эпохи: просроченные соты не отвечают, постаревшие получают больший радиус.
+     */
+    public fun find(measurement: CellMeasurement, nowMillis: Long): CellTowerRecord? {
+        prune(nowMillis)
+        CellKey.of(measurement)?.let { k ->
+            cells[k]?.takeIf { trusted(it, nowMillis) }?.let { return it.record(agedRange(it, MIN_RANGE_M, nowMillis)) }
+        }
+        CellKey.siteOf(measurement)?.let { k ->
+            cells[k]?.takeIf { trusted(it, nowMillis) }?.let { return it.record(agedRange(it, SITE_MIN_RANGE_M, nowMillis)) }
+        }
+        return fallback.find(measurement)
+    }
+
+    private fun agedRange(s: Stat, minRange: Double, nowMillis: Long): Double {
+        val base = max(minRange, 2 * s.rms)
+        val age = (nowMillis - s.lastAt).coerceAtLeast(0)
+        if (age <= AGE_SOFTEN_MS) return base
+        val extra = (age - AGE_SOFTEN_MS).toDouble() / (MAX_AGE_MS - AGE_SOFTEN_MS).toDouble()
+        return base * (1.0 + extra)
+    }
+
+    private fun prune(nowMillis: Long) {
+        val stale = cells.filter { nowMillis - it.value.lastAt > MAX_AGE_MS }.keys
+        stale.forEach { cells.remove(it) }
     }
 }

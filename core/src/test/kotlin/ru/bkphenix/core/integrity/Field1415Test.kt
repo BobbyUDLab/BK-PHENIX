@@ -34,7 +34,7 @@ class Field1415Test {
             nav.onFix(home, 3.0, tNanos / 1_000_000)
         }
         val atFix = nav.estimate(tNanos / 1_000_000)!!
-        assertTrue(atFix.sigmaM >= 2.0, "после фиксов σ ${atFix.sigmaM} — не ниже предела")
+        assertTrue(atFix.sigmaM >= 5.0, "после фиксов σ ${atFix.sigmaM} — не ниже предела")
         // 40 с без фиксов и без шагов: σ обязана вырасти хотя бы до ~0,7 м/с · 40 с.
         for (k in 0 until 4000) {
             tNanos += dtNanos

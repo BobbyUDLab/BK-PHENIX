@@ -47,9 +47,15 @@ class ScenarioValidationTest {
             val r = run(gen.core(), gen.generate(kind))
             val fa = r.count { (_, s) -> alarm(s) }.toDouble() / r.size
             val hpl = hplCoverage(r)
-            record(kind, null, fa, hpl)
+            val inside = r.count { (e, s) ->
+                val p = s.point ?: return@count false
+                val acc = s.accuracyM ?: return@count false
+                p.distanceTo(e.truth) <= ru.bkphenix.core.geo.ErrorCircle.radius(acc)
+            }.toDouble() / r.size
+            record(kind, null, fa, hpl, "внутри круга 95 %: ${pct(inside)}")
             assertTrue(fa <= 0.01, "$kind: ложные тревоги ${pct(fa)}")
             assertTrue(hpl != null && hpl >= 0.99, "$kind: покрытие HPL $hpl")
+            assertTrue(inside >= 0.95, "$kind: внутри заявленного круга ${pct(inside)}")
         }
     }
 

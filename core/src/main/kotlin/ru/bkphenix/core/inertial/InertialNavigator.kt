@@ -63,9 +63,16 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
     private var stillSamples = 0
     private var unobservedS = 0.0
     private var stillS = 0.0
+    private var lastGnssSpeedMps: Double? = null
+    private var lastFixPoint: GeoPoint? = null
+    private var lastFixForStep: GeoPoint? = null
+    private var stepFactorSum = 0.0
 
     /** Шаги, покой и поворот для сверки с ГНСС — во всех режимах, без привязки к счислению. */
     public val sensing: MotionSensing = MotionSensing()
+
+    /** Текущий коэффициент длины шага Вайнберга. */
+    public val stepWeinbergK: Double get() = steps.stepLength.weinbergK
 
     /** Оценка смещения гироскопа, рад/с (обновляется в покое). */
     public val gyroBiasRadS: DoubleArray get() = gyroBias.copyOf()
@@ -108,21 +115,32 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         // Без фикса σ обязана расти и тогда, когда скорость фильтра нулевая: телефон может двигаться
         // незамеченным (шаги не распознаны, вагон МЦК, рука). Покой (ZUPT) — медленный рост, «ни шагов,
         // ни покоя» пешком — рост со скоростью неспешной ходьбы.
-        if (stationary) {
+        val allowZupt = stationary && (
+            mode != MotionMode.CAR || (lastGnssSpeedMps ?: filter.speedMps) < CAR_ZUPT_MAX_SPEED_MPS
+        )
+        if (allowZupt) {
             stillS += dt
+        } else if (stationary) {
+            // Датчики похожи на покой, но машина едет: не считаем это стоянкой.
         } else if (mode == MotionMode.WALK && lastStepNanos.let { it == null || s.timeNanos - it > NO_STEP_NANOS }) {
             unobservedS += dt
         }
-        if (stationary) {
+        if (allowZupt) {
+            // В машине ровный ход по шоссе похож на покой ИИБ: ZUPT только если последняя
+            // скорость ГНСС мала или фильтр уже почти стоит. Иначе счисление показывает 0
+            // при 70–110 км/ч (сеанс 0.8.2).
             filter.zeroVelocity()
+            stationary = true
             return
         }
+        if (stationary && !allowZupt) stationary = false
         when (mode) {
             MotionMode.WALK -> steps.update(s.timeNanos, s.accel)?.let { step ->
                 val period = lastStepNanos?.let { (step.timeNanos - it) / 1e9 }?.coerceIn(MIN_STEP_S, MAX_STEP_S) ?: TYPICAL_STEP_S
                 lastStepNanos = step.timeNanos
                 val raw = Math.toRadians(headingDeg)
                 stepSin += kotlin.math.sin(raw); stepCos += kotlin.math.cos(raw); stepCount++
+                stepFactorSum += step.weinbergFactor
                 filter.updateVelocity(step.lengthM / period, normalizeDeg(headingDeg + headingOffsetDeg), PDR_SPEED_SIGMA)
             }
             MotionMode.CAR -> {
@@ -141,6 +159,17 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         val ok = filter.updatePosition(point, sigmaM, timeMillis)
         if (ok) alignHeading(point, sigmaM)
         if (ok) {
+            val prev = lastFixPoint
+            if (prev != null && lastFixMillis != null) {
+                val dt = (timeMillis - lastFixMillis!!) / 1000.0
+                if (dt > 0.2) lastGnssSpeedMps = prev.distanceTo(point) / dt
+            }
+            if (mode == MotionMode.WALK && lastFixForStep != null && stepFactorSum > 0.0 && sigmaM <= 15.0) {
+                steps.stepLength.observeTrustedSegment(lastFixForStep!!.distanceTo(point), stepFactorSum)
+                stepFactorSum = 0.0
+            }
+            lastFixPoint = point
+            lastFixForStep = point
             lastFixMillis = timeMillis
             distanceSinceFix = 0.0
             unobservedS = 0.0
@@ -199,7 +228,7 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         val accelSigma = if (mode == MotionMode.CAR) CAR_ACCEL_SIGMA_MPS2 else WALK_ACCEL_SIGMA_MPS2
         val dynamics = kotlin.math.hypot(filter.speedMps * FIX_TIMING_SIGMA_S, 0.5 * accelSigma * sinceFixS * sinceFixS)
         val sigma = kotlin.math.sqrt(filter.sigmaM * filter.sigmaM + drift * drift + unobserved * unobserved + dynamics * dynamics)
-            .coerceAtLeast(MIN_SIGMA_M)
+            .coerceAtLeast(minSigma(mode))
         if (sigma > maxSigma(mode)) return null
         val point = filter.point ?: return null
         val moving = filter.speedMps > MIN_MOVING_MPS
@@ -217,6 +246,8 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         alignAnchor = null; stepSin = 0.0; stepCos = 0.0; stepCount = 0
         magSeen = false; headingAligned = false
         unobservedS = 0.0; stillS = 0.0
+        lastGnssSpeedMps = null; lastFixPoint = null; lastFixForStep = null; stepFactorSum = 0.0
+        steps.stepLength.resetCalibrationKeepK()
         filter = NavigationFilter(accelNoise(mode))
     }
 
@@ -252,8 +283,10 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         /** Горизонт вклада ускорения; дальше рост σ задаёт модель дрейфа. */
         const val DYNAMICS_HORIZON_S = 3.0
 
-        /** Нижний предел σ счисления, м. */
-        const val MIN_SIGMA_M = 2.0
+        /** Нижний предел σ счисления, м — согласован с [ru.bkphenix.core.geo.ReportedAccuracy]. */
+        const val MIN_SIGMA_M = 5.0
+        const val MIN_CAR_SIGMA_M = 9.0
+        const val CAR_ZUPT_MAX_SPEED_MPS = 2.5
 
         /** Дрейф счисления: 8 % пройденного без ГНСС пути (1σ). */
         const val DRIFT_PER_METER = 0.08
@@ -268,6 +301,11 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
             MotionMode.WALK -> 50.0
             MotionMode.CAR -> 150.0
             MotionMode.NONE -> 0.0
+        }
+
+        fun minSigma(mode: MotionMode): Double = when (mode) {
+            MotionMode.CAR -> MIN_CAR_SIGMA_M
+            else -> MIN_SIGMA_M
         }
     }
 }

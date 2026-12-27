@@ -274,7 +274,9 @@ public class AnchorManager(
         }
         val allowed = gateSigma * sqrt(sigmaP * sigmaP + estimateAccuracyM * estimateAccuracyM)
         val deviation = p.distanceTo(estimate)
-        val conflict = deviation > allowed
+        // Гистерезис конфликта: вход по полному допуску, выход — только ближе [CONFLICT_CLEAR_FACTOR]·допуск.
+        val conflictGate = if (last?.state == AnchorState.ANCHOR_CONFLICT) allowed * CONFLICT_CLEAR_FACTOR else allowed
+        val conflict = deviation > conflictGate
         conflictStreak = if (conflict) conflictStreak + 1 else 0
         conflictWithQuorum = conflict && sourcesHaveQuorum
         // Доверенный якорь (требование к продукту, 0.8.1) следует за точной оценкой и без кворума: человек подтвердил
@@ -365,5 +367,7 @@ public class AnchorManager(
         /** Подтверждённая на остановке точка весит не меньше, м. */
         public const val MIN_CONFIRMED_ACCURACY_M: Double = 5.0
         public const val SUGGESTION_MUTE_MS: Long = 10 * 60_000L
+        /** После конфликта якорь снова согласован только внутри этой доли допуска. */
+        public const val CONFLICT_CLEAR_FACTOR: Double = 0.85
     }
 }

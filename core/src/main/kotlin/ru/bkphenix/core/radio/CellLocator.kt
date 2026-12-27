@@ -34,7 +34,10 @@ public class CellLocator(
 
     public fun locate(measurements: List<CellMeasurement>, timestampMillis: Long): PositionObservation? {
         val fresh = measurements.filter { m -> (m.ageMillis ?: 0) <= MAX_AGE_MS && !frozen(m, timestampMillis) }
-        val all = fresh.mapNotNull { m -> database.find(m)?.let { m to it } }
+        val all = fresh.mapNotNull { m ->
+            val record = (database as? LearnedCellDatabase)?.find(m, timestampMillis) ?: database.find(m)
+            record?.let { m to it }
+        }
             .distinctBy { (_, t) -> Triple(t.technology, t.areaCode, t.cellId) }
         if (all.isEmpty()) return null
         val found = consistent(all)

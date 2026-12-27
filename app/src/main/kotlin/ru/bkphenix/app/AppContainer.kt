@@ -28,11 +28,12 @@ import java.io.File
 /** Ручное внедрение зависимостей: один репозиторий на процесс. */
 class AppContainer(context: Context) {
     private val app = context.applicationContext
+    private val gnssProfiles = ru.bkphenix.core.gnss.DeviceGnssProfileSelector()
 
     val repository: PhenixRepository by lazy {
         PhenixRepository(
-            location = LocationDataSource(app),
-            gnss = GnssDataSource(app),
+            location = LocationDataSource(app, gnssProfiles),
+            gnss = GnssDataSource(app, gnssProfiles),
             cells = CellDataSource(app),
             wifi = WifiDataSource(app),
             ble = BleDataSource(app),
@@ -43,6 +44,7 @@ class AppContainer(context: Context) {
             learnedCellsFile = File(app.filesDir, "cells/learned.bklc"),
             roads = roadGraphs,
             terrain = terrainFiles,
+            gnssProfiles = gnssProfiles,
             logRecorder = RawLogRecorder(File(app.filesDir, "logs")) {
                 GnssLoggerFormat.header(
                     appVersion = BuildConfig.VERSION_NAME,

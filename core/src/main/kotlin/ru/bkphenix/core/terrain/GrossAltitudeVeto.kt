@@ -37,7 +37,9 @@ public class GrossAltitudeVeto(
     public fun update(residualM: Double?): Boolean {
         val r = residualM ?: return false
         lastResidualM = r
-        if (abs(r) > thresholdM) {
+        // Гистерезис порога: запрет входит выше [thresholdM], снимается только ниже [thresholdM]·[CLEAR_FACTOR].
+        val limit = if (active) thresholdM * CLEAR_FACTOR else thresholdM
+        if (abs(r) > limit) {
             bad++
             good = 0
         } else {
@@ -76,5 +78,6 @@ public class GrossAltitudeVeto(
         public const val THRESHOLD_M: Double = 400.0
         public const val ENTER_EPOCHS: Int = 3
         public const val EXIT_EPOCHS: Int = 10
+        public const val CLEAR_FACTOR: Double = 0.85
     }
 }

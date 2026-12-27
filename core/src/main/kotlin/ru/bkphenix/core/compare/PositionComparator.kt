@@ -68,6 +68,13 @@ public class PositionComparator(
         require(gateSigma > 0.0)
     }
 
+    /** Источники, принятые в прошлой эпохе: для них допуск согласия шире, для отсеянных — уже. */
+    private var lastAccepted: Set<ru.bkphenix.core.model.PositionSource> = emptySet()
+
+    public fun reset() {
+        lastAccepted = emptySet()
+    }
+
     /**
      * @param priority подтверждённый якорь: если задан, он обязательно входит в итоговое подмножество
      *   и решает спор между группами — всё, что с ним не согласуется, отсекается.
@@ -85,6 +92,7 @@ public class PositionComparator(
         val best = largestConsistentSubset(candidates, required = if (priority != null) 0 else null)
         val accepted = best.map { candidates[it] }
         val rejected = candidates.filterIndexed { i, _ -> i !in best } + overflow
+        lastAccepted = accepted.map { it.source }.toSet()
 
         val votes = Independence.votes(accepted)
         val fused = votes.map { v ->
@@ -111,9 +119,22 @@ public class PositionComparator(
         return a.point.distanceTo(b.point) <= gate
     }
 
+    /** Допуск с гистерезисом: уже принятая пара держится дольше, отсеянная возвращается строже. */
+    internal fun areConsistentHysteresis(a: PositionObservation, b: PositionObservation): Boolean {
+        val gate = max(MIN_GATE_M, gateSigma * sqrt(a.accuracyM * a.accuracyM + b.accuracyM * b.accuracyM))
+        val bothHeld = a.source in lastAccepted && b.source in lastAccepted
+        val eitherOut = lastAccepted.isNotEmpty() && (a.source !in lastAccepted || b.source !in lastAccepted)
+        val factor = when {
+            bothHeld -> HOLD_ACCEPT_FACTOR
+            eitherOut -> REENTER_FACTOR
+            else -> 1.0
+        }
+        return a.point.distanceTo(b.point) <= gate * factor
+    }
+
     private fun largestConsistentSubset(obs: List<PositionObservation>, required: Int?): Set<Int> {
         val n = obs.size
-        val compatible = Array(n) { i -> BooleanArray(n) { j -> i == j || areConsistent(obs[i], obs[j]) } }
+        val compatible = Array(n) { i -> BooleanArray(n) { j -> i == j || areConsistentHysteresis(obs[i], obs[j]) } }
         val start = required ?: 0
         var bestMask = 1 shl start
         var bestStrong = Independence.strongCount(Independence.votes(listOf(obs[start])))
@@ -149,6 +170,10 @@ public class PositionComparator(
 
         /** Минимальный допуск согласия двух источников, м. */
         public const val MIN_GATE_M: Double = 10.0
+        /** Уже принятая пара остаётся согласованной до этого множителя допуска. */
+        public const val HOLD_ACCEPT_FACTOR: Double = 1.20
+        /** Ранее отсеянный источник возвращается только внутри этого множителя допуска. */
+        public const val REENTER_FACTOR: Double = 0.85
 
         /** Перебор подмножеств ограничен; лишние (наименее точные) наблюдения отбрасываются. */
         public const val MAX_OBSERVATIONS: Int = 12

@@ -27,7 +27,7 @@ public data class MatchResult(
  * состояния — точки на отрезках в радиусе, излучение — гауссиана расстояния до дороги с σ решения,
  * переход — экспонента от разницы пути по графу и расстояния по прямой (за невозможные переходы — штраф).
  *
- * «Авто» — проезжие дороги, «пешком» — тропы, тротуары и улицы, «без привязки» — ничего.
+ * «Авто» — проезжие дороги, «пешком» и «самокат» — тропы, тротуары и улицы, «без привязки» — ничего.
  */
 public class MapMatcher(private val graph: RoadGraph) {
     private var prev: List<Pair<RoadCandidate, Double>> = emptyList()
@@ -39,13 +39,18 @@ public class MapMatcher(private val graph: RoadGraph) {
     public fun match(raw: GeoPoint, accuracyM: Double?, mode: MotionMode): MatchResult {
         val roadClass = when (mode) {
             MotionMode.CAR -> RoadClass.CAR
-            MotionMode.WALK -> RoadClass.FOOT
+            MotionMode.WALK, MotionMode.SCOOTER -> RoadClass.FOOT
             MotionMode.NONE -> { reset(); return MatchResult(raw, null, null, Double.MAX_VALUE) }
         }
         if (mode != prevMode) reset()
         prevMode = mode
         val sigma = max(accuracyM ?: DEFAULT_SIGMA_M, MIN_SIGMA_M)
-        val threshold = max(OFF_ROAD_SIGMAS * sigma, if (mode == MotionMode.CAR) CAR_MIN_OFF_ROAD_M else WALK_MIN_OFF_ROAD_M)
+        val minOffRoad = when (mode) {
+            MotionMode.CAR -> CAR_MIN_OFF_ROAD_M
+            MotionMode.SCOOTER -> SCOOTER_MIN_OFF_ROAD_M
+            else -> WALK_MIN_OFF_ROAD_M
+        }
+        val threshold = max(OFF_ROAD_SIGMAS * sigma, minOffRoad)
         val nearest = graph.nearest(raw, SEARCH_M, roadClass)
         val cands = graph.candidates(raw, threshold, roadClass, MAX_CANDIDATES)
         if (cands.isEmpty()) {
@@ -80,6 +85,7 @@ public class MapMatcher(private val graph: RoadGraph) {
         public const val DEFAULT_SIGMA_M: Double = 20.0
         public const val OFF_ROAD_SIGMAS: Double = 3.0
         public const val CAR_MIN_OFF_ROAD_M: Double = 30.0
+        public const val SCOOTER_MIN_OFF_ROAD_M: Double = 40.0
         public const val WALK_MIN_OFF_ROAD_M: Double = 50.0
         public const val MIN_BETA_M: Double = 5.0
         public const val BETA_FRACTION: Double = 0.2

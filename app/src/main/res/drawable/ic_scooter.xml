@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Самокат: упрощённый знак для переключателя режима. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M7.5,18.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0"/>
+    <path android:fillColor="#FF000000" android:pathData="M17.5,18.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0"/>
+    <path android:fillColor="#FF000000" android:pathData="M8.2,16.2 L14.8,16.2 L16.4,10.4 L14.6,9.8 L13.4,14.4 L9.6,14.4 Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M14.2,4.2 L16.1,4.2 L16.1,10.6 L14.2,10.6 Z"/>
+    <path android:fillColor="#FF000000" android:pathData="M12.4,3.4 L17.8,3.4 L17.8,5.1 L12.4,5.1 Z"/>
+</vector>

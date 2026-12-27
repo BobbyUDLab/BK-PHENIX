@@ -127,10 +127,14 @@ private fun UploadBlock(state: ServerState, sync: ServerSync, onEditSettings: ()
     InfoRow("Начало и конец трека", if (state.trimTrackEnds) "скрываются (300 м)" else "полностью")
     InfoRow("Сеть", if (state.wifiOnly) "только Wi-Fi" else "любая")
     InfoRow("В очереди", if (state.uploading) "${state.pending} · выгрузка…" else "${state.pending}")
+    InfoRow("Уже выгружено", state.uploadedCount.toString())
     state.uploadMessage?.let { EmptyHint(it) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = sync::uploadNow, enabled = !state.uploading && state.pending > 0) { Text("Выгрузить") }
         OutlinedButton(onClick = sync::backupLearnedCells, enabled = !state.uploading) { Text("Копия базы вышек") }
+    }
+    if (state.uploadedCount > 0) {
+        TextButton(onClick = sync::cleanupUploaded, enabled = !state.uploading) { Text("Удалить уже выгруженные") }
     }
     TextButton(onClick = onEditSettings) { Text("Изменить настройки выгрузки") }
 }

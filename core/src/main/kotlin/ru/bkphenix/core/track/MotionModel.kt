@@ -11,8 +11,17 @@ public enum class MotionMode(
     public val maxSpeedMps: Double,
 ) {
     WALK("Пешком", 5_000, 4.0),
+    /** Самокат: быстрее пешехода, медленнее машины; удержание короче автомобильного. */
+    SCOOTER("Самокат", 8_000, 9.0),
     CAR("Авто", 15_000, 70.0),
     NONE("Без привязки", 0, Double.MAX_VALUE),
+    ;
+
+    /** Пешая модель: шаги, PDR и ограничение скорости грубой точки. */
+    public val pedestrian: Boolean get() = this == WALK
+
+    /** Колёсный режим: запрет бокового скольжения и курс движения на карте. */
+    public val wheeled: Boolean get() = this == CAR || this == SCOOTER
 }
 
 /** Оценка позиции на момент отображения. */

@@ -37,7 +37,12 @@ import ru.bkphenix.core.terrain.GrossAltitudeVeto
 import ru.bkphenix.core.integrity.MotionConsistencyMonitor
 import ru.bkphenix.core.model.PositionSource
 import ru.bkphenix.core.inertial.InertialEstimate
+import ru.bkphenix.core.integrity.AppEvent
+import ru.bkphenix.core.integrity.AppEventLog
 import ru.bkphenix.core.track.MotionMode
+import ru.bkphenix.core.track.MotionModeSuggester
+import ru.bkphenix.core.track.MotionModeSuggestion
+import ru.bkphenix.core.track.NavigationStartGate
 import ru.bkphenix.app.data.model.SourceStatus
 import ru.bkphenix.app.data.model.WifiSnapshot
 import ru.bkphenix.app.data.source.BleDataSource
@@ -235,11 +240,28 @@ class PhenixRepository(
     private val motionMonitor = MotionConsistencyMonitor()
     private val pedestrianSmoother = ru.bkphenix.core.track.PedestrianSmoother()
     private var motionVeto = false
+    private val modeSuggester = MotionModeSuggester()
+    private val startGate = NavigationStartGate()
+    private val eventLog = AppEventLog()
+    private var lastIntegrity: IntegrityState? = null
+    private val _modeSuggestion = MutableStateFlow<MotionModeSuggestion?>(null)
+    val modeSuggestion: StateFlow<MotionModeSuggestion?> = _modeSuggestion.asStateFlow()
+    private val _navigationAllowed = MutableStateFlow(false)
+    val navigationAllowed: StateFlow<Boolean> = _navigationAllowed.asStateFlow()
+    private val _events = MutableStateFlow<List<AppEvent>>(emptyList())
+    val events: StateFlow<List<AppEvent>> = _events.asStateFlow()
 
-    /** Режим счисления (пешком/авто); задаётся с карты. */
+    /** Режим счисления; задаётся человеком с карты. Предложение режима само его не меняет. */
     var motionMode: MotionMode
         get() = deadReckoning.mode
-        set(value) { deadReckoning.mode = value; core.anchorManager.motionMode = value; core.motionMode = value }
+        set(value) {
+            if (deadReckoning.mode != value) recordEvent("mode", "режим: ${value.displayName}")
+            deadReckoning.mode = value
+            core.anchorManager.motionMode = value
+            core.motionMode = value
+            modeSuggester.reset()
+            _modeSuggestion.value = null
+        }
 
     /** Текущая оценка счисления пути или null. */
     fun deadReckoningEstimate(): InertialEstimate? = deadReckoning.estimate(realtime())
@@ -270,6 +292,10 @@ class PhenixRepository(
     fun flushLog() = logRecorder.flush()
 
     fun deleteLogs() = logRecorder.deleteFinished()
+
+    fun localLogNames(): Set<String> = logRecorder.finishedNames()
+
+    fun deleteUploadedLogs(names: Collection<String>) = logRecorder.deleteNamed(names)
 
     /** Статусы источников по имени для диагностики. */
     val statusFlows: Map<String, StateFlow<SourceStatus>> = linkedMapOf(
@@ -502,6 +528,11 @@ class PhenixRepository(
         scope.launch {
             core.anchorManager.setAnchor(Anchor(point, accuracyM, clock(), mode))
             verticalMonitor()?.calibrateAtAnchor(point, clock())
+            if (mode == AnchorMode.MANUAL) {
+                startGate.confirmStart()
+                refreshNavigationAllowed()
+                recordEvent("anchor", "якорь установлен")
+            }
             solveEpoch()
         }
     }
@@ -520,9 +551,43 @@ class PhenixRepository(
             val p = _solution.value?.anchor?.suggestion
             if (core.anchorManager.confirmSuggestion(now)) {
                 p?.let { verticalMonitor()?.calibrateAtAnchor(it, now) }
+                startGate.confirmStart()
+                refreshNavigationAllowed()
+                recordEvent("anchor", "якорь подтверждён")
                 solveEpoch()
             }
         }
+    }
+
+    /** Стартовая точка: навигация разрешается, якорь при этом не становится доверенным сам. */
+    fun confirmStartPoint() {
+        scope.launch {
+            startGate.confirmStart()
+            refreshNavigationAllowed()
+            recordEvent("start", "стартовая точка подтверждена")
+        }
+    }
+
+    fun acceptModeSuggestion() {
+        val suggested = _modeSuggestion.value?.suggested ?: return
+        modeSuggester.accept()
+        motionMode = suggested
+        recordEvent("mode", "принят предложенный режим ${suggested.displayName}")
+    }
+
+    fun dismissModeSuggestion() {
+        modeSuggester.dismiss(clock())
+        _modeSuggestion.value = null
+        recordEvent("mode", "предложение режима отклонено")
+    }
+
+    fun recordEvent(kind: String, message: String) {
+        eventLog.add(clock(), kind, message)
+        _events.value = eventLog.events
+    }
+
+    private fun refreshNavigationAllowed() {
+        _navigationAllowed.value = startGate.allowed(core.anchorManager.isTrusted)
     }
 
     /** «Позже»: предложения якоря не показываются 10 минут. */
@@ -641,7 +706,7 @@ class PhenixRepository(
         val motion = deadReckoning.motionSummary(rt)
         // В машине вибрация похожа на шаги: правило «шаги против скорости» только пешком и без режима (0.8.1;
         // DOOGEE 12.11 — 336 ложных запретов ГНСС в «Авто»).
-        motionMonitor.stepsRule = motionMode != MotionMode.CAR
+        motionMonitor.stepsRule = !motionMode.wheeled
         // Движение ГНСС подтверждено сотами или сетью — правила «шаги/покой» не применяются (вагон МЦК, 15.11.2026).
         val corroborated = solved.comparison.accepted.any { it.source == PositionSource.GNSS } &&
             solved.comparison.accepted.any { (it.source == PositionSource.CELL || it.source == PositionSource.NETWORK) && !it.gnssDerived }
@@ -660,6 +725,22 @@ class PhenixRepository(
             if (out.limited) merged.copy(point = out.point, accuracyM = out.accuracyM) else merged
         } ?: merged
         _solution.value = solution
+        refreshNavigationAllowed()
+        val motionNow = deadReckoning.motionSummary(rt)
+        _modeSuggestion.value = modeSuggester.update(
+            nowMillis = now,
+            current = motionMode,
+            speedMps = motionCheck.gnssSpeedMps,
+            walking = motionNow?.walking == true,
+            steps = motionNow?.steps ?: 0,
+        )
+        _modeSuggestion.value?.let { recordEvent("mode", "предложен режим ${it.suggested.displayName}") }
+        if (lastIntegrity != solution.integrity.state) {
+            lastIntegrity = solution.integrity.state
+            recordEvent("integrity", solution.integrity.state.description)
+        }
+        if (altitudeVeto.active) recordEvent("veto", "запрет ГНСС по высоте")
+        if (motionVeto) recordEvent("veto", "запрет ГНСС по движению")
         // Независимость привязки и запрет подпитки собственным итогом — в DeadReckoningSource.onSolution.
         deadReckoning.onSolution(solution, rt)
         solution.point?.let { updateDeclination(it, now) }

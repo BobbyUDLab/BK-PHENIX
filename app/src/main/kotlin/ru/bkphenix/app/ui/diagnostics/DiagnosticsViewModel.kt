@@ -54,6 +54,7 @@ class DiagnosticsViewModel(private val repository: PhenixRepository) : ViewModel
     val road: StateFlow<MatchResult?> = repository.roadMatch
     val measurements: StateFlow<MeasurementSummary?> = repository.measurements
     val navigation: StateFlow<NavigationStats> = repository.navigation
+    val events = repository.events
 
     /** Сколько сот своя обучаемая база уже знает надёжно. */
     val learnedCells: StateFlow<Int> = repository.learnedCellCount

@@ -95,7 +95,30 @@ fun CoordinateScreen(viewModel: CoordinateViewModel, locationGranted: Boolean, o
             }
         }
         AnchorPrompt(solution?.anchor, viewModel::confirmAnchorSuggestion, viewModel::dismissAnchorSuggestion, Modifier.fillMaxWidth())
+        if (!state.navigationAllowed) {
+            SectionCard(stringResource(R.string.start_prompt_title)) {
+                Text(stringResource(R.string.start_prompt_text), style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = viewModel::confirmStartPoint) { Text(stringResource(R.string.start_prompt_yes)) }
+            }
+        }
+        state.modeSuggestion?.let { suggestion ->
+            SectionCard(stringResource(R.string.mode_suggest_title, suggestion.suggested.displayName)) {
+                Text(suggestion.reason, style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = viewModel::acceptModeSuggestion) { Text(stringResource(R.string.mode_suggest_yes)) }
+                    OutlinedButton(onClick = viewModel::dismissModeSuggestion) { Text(stringResource(R.string.mode_suggest_later)) }
+                }
+            }
+        }
         PositionHero(solution, state.running)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricTile("Доверие", PointTrust.of(solution).level.displayName, Modifier.weight(1f))
+            MetricTile("Режим", state.modeName.ifEmpty { "—" }, Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricTile("Подтверждений", solution?.comparison?.independentConfirmations?.toString() ?: "—", Modifier.weight(1f))
+            MetricTile("Навигация", if (state.navigationAllowed) "открыта" else "ждёт старт", Modifier.weight(1f))
+        }
         SectionCard(stringResource(R.string.section_decision)) {
             // Почему итог такой: состояние целостности, причины, кто подтвердил и кто отброшен.
             val integrity = solution?.integrity
@@ -257,6 +280,16 @@ private fun PositionHero(solution: PhenixSolution?, running: Boolean) {
                 }
                 if (p != null) EmptyHint(stringResource(R.string.coords_tap_to_copy))
             }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(value, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }

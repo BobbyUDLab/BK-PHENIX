@@ -15,11 +15,22 @@ data class CoordinateUiState(
     val running: Boolean = false,
     val solution: PhenixSolution? = null,
     val trust: List<SourceTrust> = emptyList(),
+    val navigationAllowed: Boolean = false,
+    val modeName: String = "",
+    val modeSuggestion: ru.bkphenix.core.track.MotionModeSuggestion? = null,
 )
 
 class CoordinateViewModel(private val repository: PhenixRepository) : ViewModel() {
-    val state: StateFlow<CoordinateUiState> = combine(repository.running, repository.solution) { running, solution ->
-        CoordinateUiState(running, solution, solution?.let(TrustMapping::fromSolution).orEmpty())
+    val state: StateFlow<CoordinateUiState> = combine(
+        repository.running,
+        repository.solution,
+        repository.navigationAllowed,
+        repository.modeSuggestion,
+    ) { running, solution, allowed, suggestion ->
+        CoordinateUiState(
+            running, solution, solution?.let(TrustMapping::fromSolution).orEmpty(),
+            allowed, repository.motionMode.displayName, suggestion,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CoordinateUiState())
 
     /** Якорь из текущей итоговой точки. @return false, если точки ещё нет. */
@@ -45,4 +56,7 @@ class CoordinateViewModel(private val repository: PhenixRepository) : ViewModel(
     fun clearAnchor() = repository.clearAnchor()
     fun confirmAnchorSuggestion() = repository.confirmAnchorSuggestion()
     fun dismissAnchorSuggestion() = repository.dismissAnchorSuggestion()
+    fun confirmStartPoint() = repository.confirmStartPoint()
+    fun acceptModeSuggestion() = repository.acceptModeSuggestion()
+    fun dismissModeSuggestion() = repository.dismissModeSuggestion()
 }

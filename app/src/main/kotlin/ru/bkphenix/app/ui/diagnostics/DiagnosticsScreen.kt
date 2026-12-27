@@ -6,11 +6,22 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.viewModel
+import ru.bkphenix.app.ui.ViewModelFactory
+import ru.bkphenix.app.ui.satellites.SatellitesViewModel
+import ru.bkphenix.app.ui.satellites.satellitesItems
+import ru.bkphenix.core.integrity.AppEvent
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -45,6 +56,37 @@ import java.util.Locale
 private const val MAX_ROWS = 30
 
 @Composable
+private fun EventFeedCard(events: List<AppEvent>) {
+    SectionCard("Лента событий") {
+        if (events.isEmpty()) EmptyHint("Пока нет событий целостности, якоря и режима")
+        events.asReversed().take(20).forEach { e ->
+            val time = java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(java.util.Date(e.timeMillis))
+            InfoRow("$time · ${e.kind}", e.message)
+        }
+    }
+}
+
+@Composable
+private fun DiagSection(
+    title: String,
+    expanded: Boolean = true,
+    onToggle: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            if (onToggle == null) title else "$title · ${if (expanded) "свернуть" else "открыть"}",
+            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
+        )
+        if (expanded) content()
+    }
+}
+
+@Composable
 fun DiagnosticsScreen(viewModel: DiagnosticsViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val log by viewModel.logState.collectAsStateWithLifecycle()
@@ -59,6 +101,12 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel) {
     val navigation by viewModel.navigation.collectAsStateWithLifecycle()
     val learned by viewModel.learnedCells.collectAsStateWithLifecycle()
     val learnedMessage by viewModel.learnedMessage.collectAsStateWithLifecycle()
+    val events by viewModel.events.collectAsStateWithLifecycle()
+    val satellitesVm: SatellitesViewModel = viewModel(factory = ViewModelFactory.instance)
+    val satellites by satellitesVm.state.collectAsStateWithLifecycle()
+    var satellitesOpen by remember { mutableStateOf(false) }
+    var radioOpen by remember { mutableStateOf(false) }
+    var sensorsOpen by remember { mutableStateOf(false) }
     val exportLearned = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         uri?.let { u -> viewModel.exportLearned { context.contentResolver.openOutputStream(u) } }
     }
@@ -69,6 +117,7 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel) {
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item { EventFeedCard(events) }
         item { ServerCard() }
         item { ThemeCard() }
         item {
@@ -95,11 +144,17 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel) {
                 }
             }
         }
-        item { CoreDecisionCard(solution) }
-        item { GnssIntegrityCard(solution, measurements, navigation) }
-        item { MotionCard(epoch) }
-        item { ObservationsCard(solution, epoch) }
-        item { HeightRoadCard(vertical, road) }
+        item { DiagSection("Решение ядра") { CoreDecisionCard(solution) } }
+        item { DiagSection("ГНСС: RAIM и детекторы") { GnssIntegrityCard(solution, measurements, navigation) } }
+        item {
+            DiagSection("Спутники", expanded = satellitesOpen, onToggle = { satellitesOpen = !satellitesOpen }) {
+                EmptyHint(if (satellitesOpen) "Список спутников ниже" else "Нажмите, чтобы открыть системы, частоты и C/N0")
+            }
+        }
+        if (satellitesOpen) satellitesItems(satellites)
+        item { DiagSection("Движение и счисление") { MotionCard(epoch) } }
+        item { DiagSection("Наблюдения источников") { ObservationsCard(solution, epoch) } }
+        item { DiagSection("Высота и дороги") { HeightRoadCard(vertical, road) } }
         item {
             SectionCard("Запасные эфемериды (RINEX)") {
                 val r = rinex
@@ -155,6 +210,12 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel) {
             }
         }
         item {
+            DiagSection("Радио: соты, Wi-Fi, BLE", expanded = radioOpen, onToggle = { radioOpen = !radioOpen }) {
+                EmptyHint(if (radioOpen) "Списки ниже" else "Нажмите, чтобы открыть соты, Wi-Fi и BLE")
+            }
+        }
+        if (radioOpen) {
+        item {
             SectionCard("Сотовые вышки (${state.cells.size})") {
                 if (state.cells.isEmpty()) EmptyHint("Нет данных CellInfo")
                 state.cells.take(MAX_ROWS).forEach { c ->
@@ -192,7 +253,13 @@ fun DiagnosticsScreen(viewModel: DiagnosticsViewModel) {
                 }
             }
         }
+        }
         item {
+            DiagSection("Датчики", expanded = sensorsOpen, onToggle = { sensorsOpen = !sensorsOpen }) {
+                EmptyHint(if (sensorsOpen) "Показания ниже" else "Нажмите, чтобы открыть датчики")
+            }
+        }
+        if (sensorsOpen) item {
             SectionCard("Датчики") {
                 SensorKind.entries.forEach { kind ->
                     val s = state.sensors[kind]

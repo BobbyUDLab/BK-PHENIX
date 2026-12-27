@@ -95,7 +95,11 @@ public class AnchorManager(
     public var motionMode: MotionMode = MotionMode.WALK
         set(value) {
             field = value
-            maxSpeedMps = if (value == MotionMode.WALK) WALK_MAX_SPEED_MPS else CAR_MAX_SPEED_MPS
+            maxSpeedMps = when (value) {
+                MotionMode.WALK -> WALK_MAX_SPEED_MPS
+                MotionMode.SCOOTER -> SCOOTER_MAX_SPEED_MPS
+                MotionMode.CAR, MotionMode.NONE -> CAR_MAX_SPEED_MPS
+            }
         }
     public var lastHumanAnchor: Anchor? = null
         private set
@@ -333,6 +337,7 @@ public class AnchorManager(
 
     public companion object {
         public const val WALK_MAX_SPEED_MPS: Double = 3.0
+        public const val SCOOTER_MAX_SPEED_MPS: Double = 8.0
         public const val CAR_MAX_SPEED_MPS: Double = 50.0
         /** Рост σ со временем, м/с: дрейф опоры без новых сведений. */
         public const val TIME_SIGMA_MPS: Double = 0.02

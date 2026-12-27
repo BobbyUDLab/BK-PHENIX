@@ -43,10 +43,19 @@ internal object MapLayers {
         dark = oled
         listOf(TRACK, SNAPPED, SOURCES, ANCHOR, ROAD, POSITION).forEach { style.addSource(GeoJsonSource(it)) }
         // Трек — отрезками: сплошная линия — обычные точки, пунктир — грубые (сеть, счисление, якорь при подмене).
-        val trackColor = if (oled) PhenixPalette.hex(PhenixPalette.ORANGE) else "#E0457B"
+        // Цвет трека — по доверию: циан — надёжно, оранжевый — ограниченно, красный — не доверять.
+        val trusted = if (oled) PhenixPalette.hex(PhenixPalette.CYAN) else "#006A8A"
+        val limited = if (oled) PhenixPalette.hex(PhenixPalette.ORANGE) else "#B33F00"
+        val alarm = if (oled) PhenixPalette.hex(PhenixPalette.Oled.STATUS_BAD) else "#C62828"
+        fun trackColor() = Expression.match(
+            Expression.get("trust"),
+            Expression.literal("LIMITED"), Expression.literal(limited),
+            Expression.literal("ALARM"), Expression.literal(alarm),
+            Expression.literal(trusted),
+        )
         style.addLayer(
             LineLayer(TRACK, TRACK).withFilter(Expression.eq(Expression.get("coarse"), false)).withProperties(
-                PropertyFactory.lineColor(trackColor),
+                PropertyFactory.lineColor(trackColor()),
                 PropertyFactory.lineWidth(4f),
                 PropertyFactory.lineOpacity(0.85f),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
@@ -55,7 +64,7 @@ internal object MapLayers {
         )
         style.addLayer(
             LineLayer("$TRACK-coarse", TRACK).withFilter(Expression.eq(Expression.get("coarse"), true)).withProperties(
-                PropertyFactory.lineColor(trackColor),
+                PropertyFactory.lineColor(trackColor()),
                 PropertyFactory.lineWidth(3f),
                 PropertyFactory.lineOpacity(0.6f),
                 PropertyFactory.lineDasharray(arrayOf(1.5f, 1.5f)),
@@ -237,6 +246,7 @@ internal object MapLayers {
             TrackSegments.split(track).map { seg ->
                 Feature.fromGeometry(LineString.fromLngLats(seg.points.map { it.point.toPoint() })).apply {
                     addBooleanProperty("coarse", seg.coarse)
+                    addStringProperty("trust", seg.trust.name)
                 }
             },
         )

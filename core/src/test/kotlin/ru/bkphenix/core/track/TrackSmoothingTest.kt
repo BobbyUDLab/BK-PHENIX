@@ -67,5 +67,9 @@ class TrackSmoothingTest {
         assertTrue(TrackPolicy.isCoarse(TrackPoint(0, start, 40.0, "OK")))
         assertTrue(TrackPolicy.isCoarse(TrackPoint(0, start, 5.0, "SPOOFING_SUSPECTED")))
         assertTrue(!TrackPolicy.isCoarse(TrackPoint(0, start, 5.0, "INCONSISTENT")))
+        assertEquals(TrackTrustBand.TRUSTED, TrackPolicy.trustBand(TrackPoint(0, start, 5.0, "OK")))
+        assertEquals(TrackTrustBand.LIMITED, TrackPolicy.trustBand(TrackPoint(0, start, 40.0, "OK")))
+        assertEquals(TrackTrustBand.ALARM, TrackPolicy.trustBand(TrackPoint(0, start, 5.0, "SPOOFING_SUSPECTED")))
+        assertEquals(TrackTrustBand.ALARM, TrackPolicy.trustBand(TrackPoint(0, start, 5.0, "INCONSISTENT")))
     }
 }

@@ -128,4 +128,11 @@
     <string name="map_chip_dr">счисление</string>
     <string name="map_chip_held">удержание</string>
     <string name="map_recording">%1$d · %2$d МБ</string>
+    <string name="start_prompt_title">Подтвердите стартовую точку</string>
+    <string name="start_prompt_text">Навигация и запись трека начинаются после подтверждения старта или якоря. Неподтверждённый автоякорь стартом не считается.</string>
+    <string name="start_prompt_yes">Я здесь, начать</string>
+    <string name="start_required">Сначала подтвердите стартовую точку или якорь</string>
+    <string name="mode_suggest_title">Похоже, режим «%1$s»</string>
+    <string name="mode_suggest_yes">Переключить</string>
+    <string name="mode_suggest_later">Оставить</string>
 </resources>

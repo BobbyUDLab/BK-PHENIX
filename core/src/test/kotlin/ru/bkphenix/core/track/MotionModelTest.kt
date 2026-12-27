@@ -34,6 +34,18 @@ class MotionModelTest {
     }
 
     @Test
+    fun `самокат держит позицию короче авто и режет скорость выше предела`() {
+        val m = MotionModel(MotionMode.SCOOTER)
+        drive(m, 6.0, 8)
+        val held = m.position(12_000)!!
+        assertTrue(held.extrapolated)
+        assertEquals(6.0, held.speedMps, 0.6)
+        assertNull(m.position(17_000), "дольше holdMillis самоката не держим")
+        m.update(TrackPoint(9_000, start.offset(6.0 * 8 + 80.0, 90.0), 5.0))
+        assertTrue(m.position(9_000)!!.speedMps < 8.0)
+    }
+
+    @Test
     fun `пешком скачок не портит скорость`() {
         val m = MotionModel(MotionMode.WALK)
         drive(m, 1.4, 5)

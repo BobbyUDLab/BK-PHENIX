@@ -76,6 +76,16 @@ class ContinuityTest {
     }
 
     @Test
+    fun `мягкий выход из тоннеля утраивает σ первых фиксов`() {
+        val m = ContinuityMonitor()
+        repeat(5) { t -> m.check(listOf(PositionObservation(PositionSource.GNSS, car(t), 5.0, t * 1000L)), t * 1000L) }
+        m.beginWarmup(5_000)
+        val r = m.check(listOf(PositionObservation(PositionSource.GNSS, car(5), 5.0, 5_000)), 5_000)
+        val gnss = r.kept.single { it.source == PositionSource.GNSS }
+        assertEquals(15.0, gnss.accuracyM, 0.01)
+    }
+
+    @Test
     fun `после тоннеля фильтр стартует заново без тревоги`() {
         val m = ContinuityMonitor()
         repeat(10) { t -> m.check(listOf(PositionObservation(PositionSource.GNSS, car(t), 5.0, 0)), t * 1000L) }

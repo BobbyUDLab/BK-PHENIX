@@ -64,6 +64,14 @@ import ru.bkphenix.core.model.TimeObservation
 import ru.bkphenix.core.model.TimeSource
 import ru.bkphenix.app.data.roads.RoadGraphStore
 import ru.bkphenix.app.data.terrain.TerrainStore
+import ru.bkphenix.app.data.tunnels.TunnelStore
+import ru.bkphenix.core.roads.OffRoadStretchMonitor
+import ru.bkphenix.core.roads.RoadSnapTracker
+import ru.bkphenix.core.roads.SnapDecision
+import ru.bkphenix.core.track.TrackPoint
+import ru.bkphenix.core.tunnels.TunnelPassage
+import ru.bkphenix.core.tunnels.TunnelPassageMonitor
+import ru.bkphenix.core.tunnels.TunnelLayer
 import ru.bkphenix.core.terrain.BarometricAltimeter
 import ru.bkphenix.core.terrain.TerrainModel
 import ru.bkphenix.core.terrain.VerticalCheck
@@ -126,6 +134,8 @@ class PhenixRepository(
     private val roads: RoadGraphStore? = null,
     /** Рельеф и геоид для проверки высоты ГНСС; null — проверка выключена. */
     private val terrain: TerrainStore? = null,
+    /** Слой автомобильных тоннелей; null — проезд тоннеля не распознаётся. */
+    private val tunnels: TunnelStore? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Монотонное время в мс в базе ИИБ (elapsedRealtime). */
     private val realtime: () -> Long = android.os.SystemClock::elapsedRealtime,
@@ -154,7 +164,13 @@ class PhenixRepository(
     // не идёт и решение не подменяет, чтобы не маскировать увод ГНСС.
     private var matcher: Pair<RoadGraph, MapMatcher>? = null
     private val offRoad = OffRoadMonitor()
+    private val offRoadStretch = OffRoadStretchMonitor()
+    private val snapTracker = RoadSnapTracker()
     private val _roadMatch = MutableStateFlow<MatchResult?>(null)
+    private val _snap = MutableStateFlow<SnapDecision?>(null)
+    private val _snappedTrack = MutableStateFlow<List<TrackPoint>>(emptyList())
+    private var tunnelMonitor: Pair<TunnelLayer, TunnelPassageMonitor>? = null
+    private val _tunnelPassage = MutableStateFlow<TunnelPassage?>(null)
 
     // Высота: барометр против рельефа (шаг 5c). Монитор пересоздаётся при смене файла рельефа,
     // барометр (и его калибровка) — общий.
@@ -170,6 +186,12 @@ class PhenixRepository(
     val verticalCheck: StateFlow<VerticalCheck?> = _verticalCheck.asStateFlow()
     /** Итог привязки последней эпохи: исходная точка, точка на дороге, расстояние до дороги. */
     val roadMatch: StateFlow<MatchResult?> = _roadMatch.asStateFlow()
+    /** Согласована ли привязка текущей эпохи (слой привязанного трека). */
+    val snapDecision: StateFlow<SnapDecision?> = _snap.asStateFlow()
+    /** Накопленный привязанный трек режима «Авто»; честный трек не меняется. */
+    val snappedTrack: StateFlow<List<TrackPoint>> = _snappedTrack.asStateFlow()
+    /** Проезд автомобильного тоннеля последней эпохи. */
+    val tunnelPassage: StateFlow<TunnelPassage?> = _tunnelPassage.asStateFlow()
     private val pendingSubframes = ArrayList<NavigationSubframe>()
     private var pendingRaw: RawGnssEpoch? = null
     private var rawTimeOffsetMs: Long? = null
@@ -274,6 +296,7 @@ class PhenixRepository(
             launch { loadLearnedCells() }
             roads?.let { launch { it.load() } }
             terrain?.let { launch { it.load() } }
+            tunnels?.let { launch { it.load() } }
             launch { refreshEphemerides() }
         }
         job = scope.launch {
@@ -390,6 +413,12 @@ class PhenixRepository(
         pedestrianSmoother.reset()
         altitudeVeto.reset()
         offRoad.reset()
+        offRoadStretch.reset()
+        snapTracker.reset()
+        _snap.value = null
+        _snappedTrack.value = emptyList()
+        tunnelMonitor?.second?.reset()
+        _tunnelPassage.value = null
         matcher?.second?.reset()
         motionVeto = false
         aggregator.clear()
@@ -527,6 +556,14 @@ class PhenixRepository(
         return m.match(point, solution.accuracyM, motionMode)
     }
 
+    private fun updateTunnel(solution: PhenixSolution, gnssPresent: Boolean, now: Long): TunnelPassage? {
+        val layer = tunnels?.layer ?: return null
+        val monitor = tunnelMonitor?.takeIf { it.first === layer }?.second
+            ?: TunnelPassageMonitor(layer).also { tunnelMonitor = layer to it }
+        val point = solution.point ?: deadReckoning.estimate(realtime())?.point
+        return monitor.update(point, solution.accuracyM, motionMode, gnssPresent, now)
+    }
+
     private fun verticalMonitor(): VerticalIntegrityMonitor? {
         val model = terrain?.model ?: return null
         return vertical?.takeIf { it.first === model }?.second
@@ -578,6 +615,22 @@ class PhenixRepository(
         )
         val match = matchRoad(solved)
         _roadMatch.value = match
+        val gnssPresent = lastGps?.let { abs(now - it.timeMillis) < GPS_FRESH_MILLIS } == true
+        val passage = updateTunnel(solved, gnssPresent, now)
+        _tunnelPassage.value = passage
+        if (passage?.gentleExit == true) core.continuity.beginWarmup(now)
+        val dr = deadReckoning.estimate(rt)
+        val snap = snapTracker.update(
+            match,
+            headingDeg = dr?.bearingDeg,
+            speedMps = dr?.speedMps?.takeIf { it > 0.0 },
+            timeMillis = now,
+            mode = motionMode,
+            accuracyM = solved.accuracyM,
+            integrity = solved.integrity.state.name,
+        )
+        _snap.value = snap
+        _snappedTrack.value = snapTracker.snappedTrack
         val check = checkVertical(solved, now)
         _verticalCheck.value = check
         // Грубая ошибка высоты (подмена у Шереметьево: +780 м) — запрет GNSS со следующей эпохи;
@@ -594,11 +647,13 @@ class PhenixRepository(
             solved.comparison.accepted.any { (it.source == PositionSource.CELL || it.source == PositionSource.NETWORK) && !it.gnssDerived }
         val motionCheck = motionMonitor.update(fresh.firstOrNull { it.source == PositionSource.GNSS }, motion, now, corroborated)
         val offRoadReport = offRoad.update(match, motionCheck.gnssSpeedMps)
+        val stretchReport = offRoadStretch.update(match, motionMode, motionCheck.gnssSpeedMps)
         if (motionCheck.veto && !motionVeto) deadReckoning.resetIfUnconfirmed()
         motionVeto = motionCheck.veto
-        val extra = listOfNotNull(offRoadReport, check?.report, altitudeVeto.report(), motionCheck.report).filter { it.state != IntegrityState.OK }
-        val merged = if (extra.isEmpty()) solved
+        val extra = listOfNotNull(offRoadReport, stretchReport, check?.report, altitudeVeto.report(), motionCheck.report).filter { it.state != IntegrityState.OK }
+        val mergedCore = if (extra.isEmpty()) solved
         else solved.copy(integrity = IntegrityReport.merge(listOf(solved.integrity) + extra))
+        val merged = if (passage != null) mergedCore.copy(integrity = TunnelPassageMonitor.adjust(mergedCore.integrity, passage)) else mergedCore
         // Пешком на грубых источниках точка не скачет быстрее пешехода (0.8.3).
         val solution = merged.point?.let { p ->
             val out = pedestrianSmoother.apply(p, merged.accuracyM ?: DEFAULT_SMOOTH_SIGMA_M, now, motionMode)
@@ -640,7 +695,7 @@ class PhenixRepository(
                     observations = fresh,
                     motion = motion,
                     gnssSpeedMps = motionCheck.gnssSpeedMps,
-                    context = PhenixLogRecords.context(diag, check, match, _wifi.value, _ble.value, lastGps),
+                    context = PhenixLogRecords.context(diag, check, match, _wifi.value, _ble.value, lastGps, passage, snap.consistent),
                 ),
             )
         }

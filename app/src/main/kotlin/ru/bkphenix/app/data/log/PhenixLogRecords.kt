@@ -106,6 +106,8 @@ object PhenixLogRecords {
         wifi: List<WifiSnapshot>,
         ble: List<BleSnapshot>,
         gps: RawLocation?,
+        tunnel: ru.bkphenix.core.tunnels.TunnelPassage? = null,
+        snapConsistent: Boolean? = null,
     ): Map<String, Any?> = linkedMapOf(
         "mode" to d.motionMode.name,
         "veto" to mapOf("altitude" to d.altitudeVeto, "motion" to d.motionVeto, "motionReasons" to d.motionReasons),
@@ -141,6 +143,8 @@ object PhenixLogRecords {
             )
         },
         "road" to road?.let { mapOf("distanceM" to it.distanceToRoadM, "thresholdM" to it.offRoadThresholdM, "offRoad" to it.offRoad) },
+        "tunnel" to tunnel?.let { mapOf("presence" to it.presence.name, "distanceM" to it.distanceM, "expectedOutage" to it.expectedGnssOutage) },
+        "snapConsistent" to snapConsistent,
         "wifi" to wifi.map { mapOf("bssid" to it.bssid, "rssi" to it.rssiDbm, "mhz" to it.frequencyMhz, "rttM" to it.rttDistanceM) },
         "ble" to ble.map { mapOf("addr" to it.address, "rssi" to it.rssiDbm, "tx" to it.txPowerDbm) },
     )

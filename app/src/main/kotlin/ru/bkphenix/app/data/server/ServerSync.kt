@@ -27,6 +27,7 @@ import ru.bkphenix.app.data.PhenixRepository
 import ru.bkphenix.app.data.map.MapFileStore
 import ru.bkphenix.app.data.roads.RoadGraphStore
 import ru.bkphenix.app.data.terrain.TerrainStore
+import ru.bkphenix.app.data.tunnels.TunnelStore
 import ru.bkphenix.app.data.track.TrackRecorder
 import ru.bkphenix.core.server.NextcloudClient
 import ru.bkphenix.core.server.ResourceEntry
@@ -99,6 +100,7 @@ class ServerSync(
     private val maps: MapFileStore,
     private val roads: RoadGraphStore,
     private val terrain: TerrainStore,
+    private val tunnels: TunnelStore,
 ) {
     private val app = context.applicationContext
     private val settings = ServerSettings(app)
@@ -310,6 +312,7 @@ class ServerSync(
             "map" -> maps.file.isFile
             "roads" -> File(app.filesDir, "roads/roads.bin.gz").isFile
             "terrain" -> File(app.filesDir, "terrain/dem.bin.gz").isFile
+            "tunnels" -> File(app.filesDir, "tunnels/tunnels.bin.gz").isFile
             else -> false
         }
         ResourceRow(kind, title, entry, entry != null && present && settings.installedSha(kind) == entry.sha256, present)
@@ -350,6 +353,7 @@ class ServerSync(
                         "map" -> maps.adopt(part)
                         "roads" -> roads.adopt(part)
                         "terrain" -> terrain.adopt(part)
+                        "tunnels" -> tunnels.adopt(part)
                     }
                     settings.setInstalledSha(kind, e.sha256)
                     _state.update { s -> s.copy(resources = s.resources.map { if (it.kind == kind) it.copy(installedFromServer = true, presentLocally = true, progress = null) else it }, resourcesMessage = "${row.title}: установлено") }
@@ -442,7 +446,7 @@ class ServerSync(
         const val UPLOAD_JOB_ID = 4711
         private const val POLL_INTERVAL_MS = 2_000L
         private const val LOGIN_TIMEOUT_MS = 20 * 60_000L
-        val KINDS = listOf("map" to "Карта", "roads" to "Дорожный граф", "terrain" to "Рельеф")
+        val KINDS = listOf("map" to "Карта", "roads" to "Дорожный граф", "terrain" to "Рельеф", "tunnels" to "Автотоннели")
     }
 }
 

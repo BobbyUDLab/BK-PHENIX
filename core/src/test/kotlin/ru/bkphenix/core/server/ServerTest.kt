@@ -48,6 +48,7 @@ class ServerTest {
         assertEquals(1, m.files.size)
         assertEquals(sha, m.entry("map")!!.sha256)
         assertNull(m.entry("roads"))
+        assertTrue("tunnels" in ServerFormats.KNOWN_KINDS)
         assertThrows(IllegalArgumentException::class.java) {
             ServerFormats.parseResourceManifest("""{"files":[{"kind":"map","name":"../x","size":10,"sha256":"$sha"}]}""")
         }

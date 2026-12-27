@@ -22,6 +22,7 @@ import ru.bkphenix.app.data.track.TrackRecorder
 import ru.bkphenix.app.ui.theme.ThemePreferences
 import ru.bkphenix.app.data.roads.RoadGraphStore
 import ru.bkphenix.app.data.terrain.TerrainStore
+import ru.bkphenix.app.data.tunnels.TunnelStore
 import ru.bkphenix.app.data.server.ServerSync
 import java.io.File
 
@@ -44,6 +45,7 @@ class AppContainer(context: Context) {
             learnedCellsFile = File(app.filesDir, "cells/learned.bklc"),
             roads = roadGraphs,
             terrain = terrainFiles,
+            tunnels = tunnelFiles,
             gnssProfiles = gnssProfiles,
             logRecorder = RawLogRecorder(File(app.filesDir, "logs")) {
                 GnssLoggerFormat.header(
@@ -76,7 +78,7 @@ class AppContainer(context: Context) {
     }
 
     val serverSync: ServerSync by lazy {
-        ServerSync(app, repository, trackRecorder, mapFiles, roadGraphs, terrainFiles)
+        ServerSync(app, repository, trackRecorder, mapFiles, roadGraphs, terrainFiles, tunnelFiles)
     }
 
     val mapFiles: MapFileStore by lazy { MapFileStore(app) }
@@ -84,6 +86,8 @@ class AppContainer(context: Context) {
     val roadGraphs: RoadGraphStore by lazy { RoadGraphStore(app) }
 
     val terrainFiles: TerrainStore by lazy { TerrainStore(app) }
+
+    val tunnelFiles: TunnelStore by lazy { TunnelStore(app) }
 
     val themePreferences: ThemePreferences by lazy { ThemePreferences(app) }
 }

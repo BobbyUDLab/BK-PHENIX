@@ -111,6 +111,15 @@ class TrackRecorder(
         }
     }
 
+    /** Отдельный GPX привязанного трека: честный экспорт не меняется. */
+    suspend fun exportSnappedGpx(points: List<TrackPoint>): File? = withContext(Dispatchers.IO) {
+        if (points.size < 2) return@withContext null
+        gpxDir.mkdirs()
+        File(gpxDir, "bk-phenix-snapped-${fileFormat.format(Date())}.gpx").apply {
+            writeText(GpxWriter.write("Привязанный трек", points))
+        }
+    }
+
     /**
      * Пишет GPX трека в [file] для выгрузки на сервер; при [trimEnds] начало и конец трека
      * обрезаются (TrackPrivacy). Возвращает false, если писать нечего.

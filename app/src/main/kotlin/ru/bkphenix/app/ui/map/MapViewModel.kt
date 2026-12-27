@@ -21,6 +21,10 @@ import ru.bkphenix.app.data.roads.RoadGraphState
 import ru.bkphenix.app.data.roads.RoadGraphStore
 import ru.bkphenix.app.data.terrain.TerrainState
 import ru.bkphenix.app.data.terrain.TerrainStore
+import ru.bkphenix.app.data.tunnels.TunnelState
+import ru.bkphenix.app.data.tunnels.TunnelStore
+import ru.bkphenix.core.roads.SnapDecision
+import ru.bkphenix.core.tunnels.TunnelPassage
 import ru.bkphenix.core.terrain.VerticalCheck
 import ru.bkphenix.core.roads.MatchResult
 import ru.bkphenix.app.data.track.RecordingController
@@ -35,6 +39,7 @@ import ru.bkphenix.core.track.MotionMode
 import ru.bkphenix.core.track.MotionModel
 import ru.bkphenix.core.inertial.PositionFusion
 import ru.bkphenix.core.track.TrackPoint
+import java.io.File
 
 /** Что показывает карта: следит за позицией или показывает трек целиком. */
 enum class MapViewMode(val displayName: String) { LOCATION("Местоположение"), TRACK("Трек") }
@@ -46,6 +51,7 @@ class MapViewModel(
     private val mapFiles: MapFileStore,
     private val roadGraphs: RoadGraphStore,
     private val terrainFiles: TerrainStore,
+    private val tunnelFiles: TunnelStore,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     val mapFile: StateFlow<MapFileState> = mapFiles.state
@@ -55,6 +61,10 @@ class MapViewModel(
     val roadMatch: StateFlow<MatchResult?> = repository.roadMatch
     val terrain: StateFlow<TerrainState> = terrainFiles.state
     val vertical: StateFlow<VerticalCheck?> = repository.verticalCheck
+    val tunnelLayer: StateFlow<TunnelState> = tunnelFiles.state
+    val tunnelPassage: StateFlow<TunnelPassage?> = repository.tunnelPassage
+    val snapDecision: StateFlow<SnapDecision?> = repository.snapDecision
+    val snappedTrack: StateFlow<List<TrackPoint>> = repository.snappedTrack
 
     private val motion = MotionModel(MotionMode.CAR).also { repository.motionMode = it.mode }
     private val _motionMode = MutableStateFlow(motion.mode)
@@ -144,6 +154,12 @@ class MapViewModel(
     fun importRoads(uri: Uri) {
         viewModelScope.launch { roadGraphs.import(uri) }
     }
+
+    fun importTunnels(uri: Uri) {
+        viewModelScope.launch { tunnelFiles.import(uri) }
+    }
+
+    suspend fun exportSnappedGpx(): File? = recorder.exportSnappedGpx(snappedTrack.value)
 
     fun importMap(uri: Uri) {
         viewModelScope.launch { mapFiles.import(uri) }

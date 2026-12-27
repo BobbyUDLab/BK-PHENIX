@@ -34,18 +34,48 @@ class TerrainStore(context: Context) {
 
     @Volatile var model: TerrainModel? = null
         private set
+    @Volatile var loadedRegion: String? = null
+        private set
 
-    suspend fun load() = withContext(Dispatchers.IO) {
-        if (model != null || !file.isFile) return@withContext
+    fun regionFile(id: String): File = File(dir, "dem-$id.bin.gz")
+    fun hasRegion(id: String): Boolean = regionFile(id).isFile || (id == "moscow" && file.isFile)
+
+    suspend fun load() = loadFile(if (file.isFile) file else null, null)
+
+    /** Грузит рельеф региона текущей точки; прежняя сетка выгружается. */
+    suspend fun loadRegion(id: String) {
+        val regional = regionFile(id)
+        val target = when {
+            regional.isFile -> regional
+            id == "moscow" && file.isFile -> file
+            else -> null
+        }
+        if (loadedRegion == id && model != null) return
+        loadFile(target, id)
+    }
+
+    private suspend fun loadFile(target: File?, region: String?) = withContext(Dispatchers.IO) {
+        if (target == null || !target.isFile) {
+            if (region != null && loadedRegion != region) {
+                model = null
+                loadedRegion = region
+                _state.value = TerrainState.Missing
+            }
+            return@withContext
+        }
+        if (model != null && loadedRegion == region && region != null) return@withContext
         _state.value = TerrainState.Loading
         _state.value = try {
-            val g = read(file)
+            val g = read(target)
             model = g
+            loadedRegion = region
             TerrainState.Ready(g.rows, g.cols)
         } catch (e: Exception) {
             Log.w("BkPhenix", "Рельеф не загружен", e)
+            model = null
             TerrainState.Failed(e.message ?: "файл повреждён")
         } catch (e: OutOfMemoryError) {
+            model = null
             TerrainState.Failed("не хватает памяти для рельефа")
         }
     }
@@ -78,6 +108,20 @@ class TerrainStore(context: Context) {
             tmp.delete()
             _state.value = model?.let { TerrainState.Ready(it.rows, it.cols) } ?: TerrainState.Failed(e.message ?: "ошибка импорта")
         }
+    }
+
+    suspend fun adoptRegion(id: String, downloaded: File) = withContext(Dispatchers.IO) {
+        _state.value = TerrainState.Loading
+        val g = try { read(downloaded) } catch (e: Exception) {
+            throw IOException("это не файл рельефа BKDM: ${e.message}")
+        }
+        dir.mkdirs()
+        val dest = regionFile(id)
+        dest.delete()
+        if (!downloaded.renameTo(dest)) throw IOException("не удалось сохранить файл")
+        model = g
+        loadedRegion = id
+        _state.value = TerrainState.Ready(g.rows, g.cols)
     }
 
     /** Принимает скачанный с сервера и проверенный файл: проверяет формат, загружает и перемещает на место. */

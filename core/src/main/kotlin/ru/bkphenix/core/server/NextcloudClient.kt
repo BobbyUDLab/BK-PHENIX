@@ -107,6 +107,32 @@ public class NextcloudClient(
         if (code !in 200..299) throw ServerException(code, "загрузка $path: HTTP $code")
     }
 
+    /**
+     * Читает диапазон файла запросом HTTP Range. Нужен для чтения PMTiles кусками:
+     * сначала скачанный файл, затем кэш, затем этот метод.
+     * [endInclusive] — последний байт включительно, как в заголовке Range.
+     */
+    public fun readRange(path: String, start: Long, endInclusive: Long): ByteArray {
+        require(start >= 0 && endInclusive >= start) { "неверный диапазон" }
+        val c = connect(davUrl(path), "GET")
+        c.setRequestProperty("Range", "bytes=$start-$endInclusive")
+        val code = c.responseCode
+        if (code != 206 && code != 200) {
+            c.disconnect()
+            throw ServerException(code, "чтение диапазона $path: HTTP $code")
+        }
+        val want = (endInclusive - start + 1).toInt()
+        val bytes = c.inputStream.use { input ->
+            if (code == 200 && start > 0) {
+                skipFully(input, start)
+            }
+            readUpTo(input, want)
+        }
+        c.disconnect()
+        if (bytes.isEmpty() && want > 0) throw IOException("пустой диапазон $path")
+        return bytes
+    }
+
     /** Небольшой текстовый файл (манифест). */
     public fun getText(path: String, maxBytes: Int = 1 shl 20): String {
         val c = connect(davUrl(path), "GET")
@@ -178,6 +204,17 @@ public class NextcloudClient(
         val text = c.inputStream.use { String(readUpTo(it, 1 shl 20), Charsets.UTF_8) }
         c.disconnect()
         return text
+    }
+
+    private fun skipFully(input: java.io.InputStream, n: Long) {
+        var left = n
+        while (left > 0) {
+            val skipped = input.skip(left)
+            if (skipped <= 0) {
+                if (input.read() < 0) throw IOException("файл короче запрошенного диапазона")
+                left--
+            } else left -= skipped
+        }
     }
 
     private fun seg(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")

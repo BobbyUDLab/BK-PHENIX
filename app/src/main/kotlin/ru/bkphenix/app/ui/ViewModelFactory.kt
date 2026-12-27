@@ -17,7 +17,7 @@ object ViewModelFactory {
         initializer { SatellitesViewModel(repository()) }
         initializer { DiagnosticsViewModel(repository()) }
         initializer { container().let { TrackViewModel(it.trackRecorder, it.recording) } }
-        initializer { container().let { MapViewModel(it.repository, it.trackRecorder, it.recording, it.mapFiles, it.roadGraphs, it.terrainFiles, it.tunnelFiles) } }
+        initializer { container().let { MapViewModel(it.repository, it.trackRecorder, it.recording, it.mapFiles, it.roadGraphs, it.terrainFiles, it.tunnelFiles, it.mapGateway, it.serverSync) } }
     }
 
     private fun androidx.lifecycle.viewmodel.CreationExtras.container() =

@@ -48,6 +48,7 @@ data class ResourceRow(
     val installedFromServer: Boolean,
     val presentLocally: Boolean,
     val progress: Float? = null,
+    val key: String = kind,
 ) {
     val upToDate: Boolean get() = entry != null && installedFromServer
 }
@@ -141,7 +142,22 @@ class ServerSync(
         )
     }
 
-    private fun client(): NextcloudClient? = settings.credentials?.let { NextcloudClient(it.server, it, userAgent) }
+    internal fun client(): NextcloudClient? = settings.credentials?.let { NextcloudClient(it.server, it, userAgent) }
+
+    internal fun remoteMapName(archive: String): String? {
+        val files = lastManifest
+        return when {
+            archive == "overview" -> files.firstOrNull { it.kind == "map" && it.role == "overview" }?.name
+            archive == "legacy" -> files.firstOrNull { it.kind == "map" && it.role.isEmpty() && it.region.isEmpty() }?.name
+            archive.startsWith("region-") -> {
+                val id = archive.removePrefix("region-")
+                files.firstOrNull { it.kind == "map" && it.region == id }?.name
+            }
+            else -> null
+        }?.let { "${ServerFormats.RESOURCES_DIR}/$it" }
+    }
+
+    @Volatile private var lastManifest: List<ResourceEntry> = emptyList()
 
     // ---- подключение ----
 
@@ -338,16 +354,42 @@ class ServerSync(
 
     // ---- ресурсы ----
 
-    private fun localRows(manifest: List<ResourceEntry> = emptyList()): List<ResourceRow> = KINDS.map { (kind, title) ->
-        val entry = manifest.firstOrNull { it.kind == kind }
-        val present = when (kind) {
-            "map" -> maps.file.isFile
-            "roads" -> File(app.filesDir, "roads/roads.bin.gz").isFile
-            "terrain" -> File(app.filesDir, "terrain/dem.bin.gz").isFile
-            "tunnels" -> File(app.filesDir, "tunnels/tunnels.bin.gz").isFile
-            else -> false
+    private fun localRows(manifest: List<ResourceEntry> = emptyList()): List<ResourceRow> {
+        lastManifest = manifest
+        val extras = manifest.filter { it.role.isNotEmpty() || it.region.isNotEmpty() }.map { e ->
+            val title = resourceTitle(e)
+            val present = presentLocally(e)
+            ResourceRow(e.kind, title, e, present && settings.installedSha(e.installKey) == e.sha256, present, key = e.installKey)
         }
-        ResourceRow(kind, title, entry, entry != null && present && settings.installedSha(kind) == entry.sha256, present)
+        val legacy = KINDS.map { (kind, title) ->
+            val entry = manifest.firstOrNull { it.kind == kind && it.role.isEmpty() && it.region.isEmpty() }
+            val present = presentLocally(kind, "", "")
+            ResourceRow(kind, title, entry, entry != null && present && settings.installedSha(kind) == entry.sha256, present)
+        }
+        return extras + legacy
+    }
+
+    private fun resourceTitle(e: ResourceEntry): String {
+        val base = KINDS.firstOrNull { it.first == e.kind }?.second ?: e.kind
+        return when {
+            e.role == "overview" -> "$base: обзор"
+            e.region.isNotEmpty() -> "$base: ${e.region}"
+            else -> base
+        }
+    }
+
+    private fun presentLocally(e: ResourceEntry): Boolean = presentLocally(e.kind, e.role, e.region)
+
+    private fun presentLocally(kind: String, role: String, region: String): Boolean = when {
+        kind == "map" && role == "overview" -> maps.hasOverview()
+        kind == "map" && region.isNotEmpty() -> maps.hasRegion(region)
+        kind == "map" -> maps.file.isFile
+        kind == "roads" && region.isNotEmpty() -> roads.hasRegion(region)
+        kind == "roads" -> File(app.filesDir, "roads/roads.bin.gz").isFile
+        kind == "terrain" && region.isNotEmpty() -> terrain.hasRegion(region)
+        kind == "terrain" -> File(app.filesDir, "terrain/dem.bin.gz").isFile
+        kind == "tunnels" -> File(app.filesDir, "tunnels/tunnels.bin.gz").isFile
+        else -> false
     }
 
     fun refreshResources() {
@@ -364,41 +406,47 @@ class ServerSync(
     }
 
     /** Скачивает ресурс, проверяет размер и SHA-256 и устанавливает его вместо текущего. */
-    fun downloadResource(kind: String) {
+    fun downloadResource(kind: String) = downloadResourceKey(kind)
+
+    fun downloadResourceKey(key: String) {
         scope.launch {
             downloadLock.withLock {
                 val c = client() ?: return@withLock
-                val row = _state.value.resources.firstOrNull { it.kind == kind } ?: return@withLock
+                val row = _state.value.resources.firstOrNull { it.key == key } ?: return@withLock
                 val e = row.entry ?: return@withLock
                 val part = File(downloads, e.name + ".part")
                 try {
-                    setProgress(kind, 0f)
+                    setProgress(key, 0f)
                     c.download("${ServerFormats.RESOURCES_DIR}/${e.name}", part, e.size) { done, total ->
-                        setProgress(kind, done.toFloat() / total)
+                        setProgress(key, done.toFloat() / total)
                     }
                     val sha = ServerFormats.sha256Hex(part)
                     if (sha != e.sha256) {
                         part.delete()
                         throw IOException("контрольная сумма не совпала, файл удалён")
                     }
-                    when (kind) {
-                        "map" -> maps.adopt(part)
-                        "roads" -> roads.adopt(part)
-                        "terrain" -> terrain.adopt(part)
-                        "tunnels" -> tunnels.adopt(part)
+                    when {
+                        e.kind == "map" && e.role == "overview" -> maps.adoptOverview(part)
+                        e.kind == "map" && e.region.isNotEmpty() -> maps.adoptRegion(e.region, part)
+                        e.kind == "map" -> maps.adopt(part)
+                        e.kind == "roads" && e.region.isNotEmpty() -> roads.adoptRegion(e.region, part)
+                        e.kind == "roads" -> roads.adopt(part)
+                        e.kind == "terrain" && e.region.isNotEmpty() -> terrain.adoptRegion(e.region, part)
+                        e.kind == "terrain" -> terrain.adopt(part)
+                        e.kind == "tunnels" -> tunnels.adopt(part)
                     }
-                    settings.setInstalledSha(kind, e.sha256)
-                    _state.update { s -> s.copy(resources = s.resources.map { if (it.kind == kind) it.copy(installedFromServer = true, presentLocally = true, progress = null) else it }, resourcesMessage = "${row.title}: установлено") }
+                    settings.setInstalledSha(e.installKey, e.sha256)
+                    _state.update { s -> s.copy(resources = s.resources.map { if (it.key == key) it.copy(installedFromServer = true, presentLocally = true, progress = null) else it }, resourcesMessage = "${row.title}: установлено") }
                 } catch (ex: Exception) {
-                    Log.w(TAG, "Ресурс $kind не загружен", ex)
-                    _state.update { s -> s.copy(resources = s.resources.map { if (it.kind == kind) it.copy(progress = null) else it }, resourcesMessage = "${row.title}: ${ex.message}") }
+                    Log.w(TAG, "Ресурс $key не загружен", ex)
+                    _state.update { s -> s.copy(resources = s.resources.map { if (it.key == key) it.copy(progress = null) else it }, resourcesMessage = "${row.title}: ${ex.message}") }
                 }
             }
         }
     }
 
-    private fun setProgress(kind: String, p: Float) {
-        _state.update { s -> s.copy(resources = s.resources.map { if (it.kind == kind) it.copy(progress = p) else it }) }
+    private fun setProgress(key: String, p: Float) {
+        _state.update { s -> s.copy(resources = s.resources.map { if (it.key == key) it.copy(progress = p) else it }) }
     }
 
     // ---- обновление по воздуху ----

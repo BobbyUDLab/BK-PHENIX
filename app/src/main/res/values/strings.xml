@@ -46,7 +46,8 @@
     <string name="action_delete">Удалить</string>
     <string name="screen_map">Карта</string>
     <string name="map_missing_title">Нет файла офлайн-карты</string>
-    <string name="map_missing_text">Скачайте файл карты региона (.pmtiles, например BK-PHENIX-map-moscow.pmtiles из Nextcloud) и выберите его здесь. Файл копируется в приложение, дальше карта работает без сети.</string>
+    <string name="map_missing_text">Скачайте обзор европейской России или карту региона (.pmtiles) и выберите файл здесь. Без сервера карта работает только из скачанных файлов. При подключении к серверу владельца карта может читаться кусками.</string>
+    <string name="map_region_choose">Нажмите, чтобы выбрать регион</string>
     <string name="map_importing">Копирую карту: %1$d МБ</string>
     <string name="map_import">Выбрать файл карты</string>
     <string name="map_reimport">Сменить карту</string>

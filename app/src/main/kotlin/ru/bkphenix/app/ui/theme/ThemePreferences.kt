@@ -12,10 +12,10 @@ enum class ThemeMode(val displayName: String) { LIGHT("Светлая"), OLED("�
 
 private val Context.settings by preferencesDataStore(name = "settings")
 
-/** Хранит выбранную тему в DataStore; по умолчанию — системная. */
+/** Хранит выбранную тему в DataStore; по умолчанию — тёмная OLED (чёрный, синий, циан, оранжевый). */
 class ThemePreferences(private val context: Context) {
     val mode: Flow<ThemeMode> = context.settings.data.map { prefs ->
-        prefs[KEY]?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: ThemeMode.SYSTEM
+        prefs[KEY]?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: ThemeMode.OLED
     }
 
     suspend fun set(mode: ThemeMode) {

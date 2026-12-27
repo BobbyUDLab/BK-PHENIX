@@ -116,7 +116,7 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         // незамеченным (шаги не распознаны, вагон МЦК, рука). Покой (ZUPT) — медленный рост, «ни шагов,
         // ни покоя» пешком — рост со скоростью неспешной ходьбы.
         val allowZupt = stationary && (
-            mode != MotionMode.CAR || (lastGnssSpeedMps ?: filter.speedMps) < CAR_ZUPT_MAX_SPEED_MPS
+            !mode.wheeled || (lastGnssSpeedMps ?: filter.speedMps) < zuptMaxSpeed(mode)
         )
         if (allowZupt) {
             stillS += dt
@@ -143,9 +143,10 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
                 stepFactorSum += step.weinbergFactor
                 filter.updateVelocity(step.lengthM / period, normalizeDeg(headingDeg + headingOffsetDeg), PDR_SPEED_SIGMA)
             }
-            MotionMode.CAR -> {
+            MotionMode.CAR, MotionMode.SCOOTER -> {
                 filter.rotateVelocity(orientation.verticalRate(s.gyro) * dt)
-                if (filter.speedMps > MIN_CAR_SPEED && s.timeNanos - lastConstraintNanos >= CONSTRAINT_PERIOD_NANOS) {
+                val minSpeed = if (mode == MotionMode.SCOOTER) MIN_SCOOTER_SPEED else MIN_CAR_SPEED
+                if (filter.speedMps > minSpeed && s.timeNanos - lastConstraintNanos >= CONSTRAINT_PERIOD_NANOS) {
                     filter.lateralConstraint(filter.bearingDeg)
                     lastConstraintNanos = s.timeNanos
                 }
@@ -218,14 +219,18 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         // Ошибки PDR и гироскопа коррелированы (смещение курса, масштаб шага): фильтр, считающий
         // отсчёты независимыми, их недооценивает, поэтому добавляем дрейф, пропорциональный пути.
         // Плюс ошибка курса: σ смещения курса и дрейф гироскопа без магнитометра.
-        val headingSigma = if (mode == MotionMode.WALK) Math.toRadians(headingOffsetSigmaDeg) else 0.0
+        val headingSigma = if (mode.pedestrian) Math.toRadians(headingOffsetSigmaDeg) else 0.0
         val drift = kotlin.math.hypot(DRIFT_PER_METER * distanceSinceFix, distanceSinceFix * kotlin.math.sin(headingSigma.coerceAtMost(Math.PI / 2)))
         val unobserved = UNOBSERVED_SPEED_MPS * unobservedS + STILL_DRIFT_MPS * stillS
         // Динамика: прогноз отстаёт от разгона и торможения, а метка времени фикса гуляет на ±0,5 с. Без этого
         // счисление с σ 2 м «опровергало» верную ГНСС в 11–15 м на каждом разгоне в машине, и трек
         // становился пунктирным (поездки 15.11.2026: 90 % эпох «ГНСС не согласуется» с счислением).
         val sinceFixS = ((nowMillis - (lastFixMillis ?: nowMillis)) / 1000.0).coerceIn(0.0, DYNAMICS_HORIZON_S)
-        val accelSigma = if (mode == MotionMode.CAR) CAR_ACCEL_SIGMA_MPS2 else WALK_ACCEL_SIGMA_MPS2
+        val accelSigma = when (mode) {
+            MotionMode.CAR -> CAR_ACCEL_SIGMA_MPS2
+            MotionMode.SCOOTER -> SCOOTER_ACCEL_SIGMA_MPS2
+            else -> WALK_ACCEL_SIGMA_MPS2
+        }
         val dynamics = kotlin.math.hypot(filter.speedMps * FIX_TIMING_SIGMA_S, 0.5 * accelSigma * sinceFixS * sinceFixS)
         val sigma = kotlin.math.sqrt(filter.sigmaM * filter.sigmaM + drift * drift + unobserved * unobserved + dynamics * dynamics)
             .coerceAtLeast(minSigma(mode))
@@ -266,6 +271,7 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         const val TYPICAL_STEP_S = 0.55
         const val PDR_SPEED_SIGMA = 0.3
         const val MIN_CAR_SPEED = 2.0
+        const val MIN_SCOOTER_SPEED = 1.2
         const val MIN_MOVING_MPS = 0.5
         const val CONSTRAINT_PERIOD_NANOS = 100_000_000L
 
@@ -279,6 +285,7 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         const val FIX_TIMING_SIGMA_S = 0.5
         /** Неучтённое ускорение (1σ), м/с²: в машине разгон и торможение, пешком — смена темпа. */
         const val CAR_ACCEL_SIGMA_MPS2 = 3.0
+        const val SCOOTER_ACCEL_SIGMA_MPS2 = 2.0
         const val WALK_ACCEL_SIGMA_MPS2 = 1.0
         /** Горизонт вклада ускорения; дальше рост σ задаёт модель дрейфа. */
         const val DYNAMICS_HORIZON_S = 3.0
@@ -286,27 +293,35 @@ public class InertialNavigator(mode: MotionMode = MotionMode.WALK) {
         /** Нижний предел σ счисления, м — согласован с [ru.bkphenix.core.geo.ReportedAccuracy]. */
         const val MIN_SIGMA_M = 5.0
         const val MIN_CAR_SIGMA_M = 9.0
+        const val MIN_SCOOTER_SIGMA_M = 6.0
         const val CAR_ZUPT_MAX_SPEED_MPS = 2.5
+        const val SCOOTER_ZUPT_MAX_SPEED_MPS = 1.8
 
         /** Дрейф счисления: 8 % пройденного без ГНСС пути (1σ). */
         const val DRIFT_PER_METER = 0.08
 
         fun accelNoise(mode: MotionMode): Double = when (mode) {
             MotionMode.WALK -> 0.5
+            MotionMode.SCOOTER -> 1.2
             MotionMode.CAR -> 2.0
             MotionMode.NONE -> 1.0
         }
 
         fun maxSigma(mode: MotionMode): Double = when (mode) {
             MotionMode.WALK -> 50.0
+            MotionMode.SCOOTER -> 80.0
             MotionMode.CAR -> 150.0
             MotionMode.NONE -> 0.0
         }
 
         fun minSigma(mode: MotionMode): Double = when (mode) {
             MotionMode.CAR -> MIN_CAR_SIGMA_M
+            MotionMode.SCOOTER -> MIN_SCOOTER_SIGMA_M
             else -> MIN_SIGMA_M
         }
+
+        fun zuptMaxSpeed(mode: MotionMode): Double =
+            if (mode == MotionMode.SCOOTER) SCOOTER_ZUPT_MAX_SPEED_MPS else CAR_ZUPT_MAX_SPEED_MPS
     }
 }
 

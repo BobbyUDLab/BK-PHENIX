@@ -90,6 +90,10 @@ import ru.bkphenix.app.ui.components.fmt
 import ru.bkphenix.core.geo.ErrorCircle
 import ru.bkphenix.core.geo.GeoPoint
 import ru.bkphenix.core.track.MotionMode
+import ru.bkphenix.core.track.MotionModeSuggestion
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.TextButton
 import java.io.File
 
 @Composable
@@ -126,6 +130,8 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
     val held by viewModel.held.collectAsStateWithLifecycle()
     val track by viewModel.track.collectAsStateWithLifecycle()
     val motionMode by viewModel.motionMode.collectAsStateWithLifecycle()
+    val modeSuggestion by viewModel.modeSuggestion.collectAsStateWithLifecycle()
+    val navigationAllowed by viewModel.navigationAllowed.collectAsStateWithLifecycle()
     val viewMode by viewModel.viewMode.collectAsStateWithLifecycle()
     val recording by viewModel.recording.collectAsStateWithLifecycle()
     val road by viewModel.roadMatch.collectAsStateWithLifecycle()
@@ -220,15 +226,16 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
     // До 0.8 поворот брался только из курса ГНСС в режиме «Авто», пешком и без режима карта всегда стояла севером вверх.
     val latestHeld by rememberUpdatedState(held)
     val latestHeading by rememberUpdatedState(heading)
-    LaunchedEffect(map, follow, viewMode, motionMode, northUp, placingAnchor) {
+    LaunchedEffect(map, follow, viewMode, motionMode, northUp, placingAnchor, navigationAllowed) {
         val m = map ?: return@LaunchedEffect
-        if (viewMode != MapViewMode.LOCATION || !follow || placingAnchor) return@LaunchedEffect
+        if (viewMode != MapViewMode.LOCATION || !follow || placingAnchor || !navigationAllowed) return@LaunchedEffect
         var first = true
         while (true) {
             latestHeld?.let { h ->
                 val cam = m.cameraPosition
                 val zoom = when (motionMode) {
                     MotionMode.CAR -> maxOf(cam.zoom, 15.0)
+                    MotionMode.SCOOTER -> maxOf(cam.zoom, 16.0)
                     MotionMode.WALK -> maxOf(cam.zoom, 16.5)
                     MotionMode.NONE -> cam.zoom
                 }
@@ -323,6 +330,20 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
             solution?.anchor, viewModel::confirmAnchorSuggestion, viewModel::dismissAnchorSuggestion,
             Modifier.align(Alignment.TopCenter).padding(top = 64.dp, start = 16.dp, end = 16.dp),
         )
+        if (!navigationAllowed) {
+            StartPointPrompt(
+                onConfirm = viewModel::confirmStartPoint,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 64.dp, start = 16.dp, end = 16.dp),
+            )
+        }
+        modeSuggestion?.let { suggestion ->
+            ModeSuggestionPrompt(
+                suggestion = suggestion,
+                onAccept = viewModel::acceptModeSuggestion,
+                onDismiss = viewModel::dismissModeSuggestion,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 128.dp, start = 16.dp, end = 16.dp),
+            )
+        }
         // Снизу слева — скорость, точность и сигналы целостности.
         SpeedPanel(
             Modifier.align(Alignment.BottomStart).padding(8.dp),
@@ -366,6 +387,10 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
                     Toast.makeText(context, R.string.map_anchor_hint, Toast.LENGTH_LONG).show()
                 }
                 RecordButton(recording.recording, recording.points, logState.bytes) {
+                    if (!recording.recording && !navigationAllowed) {
+                        Toast.makeText(context, R.string.start_required, Toast.LENGTH_SHORT).show()
+                        return@RecordButton
+                    }
                     // Перед записью — исключение из оптимизации батареи (0.8.3): иначе прошивка может усыпить обработку.
                     if (!recording.recording) BatteryOptimization.requestIfNeeded(context)
                     viewModel.toggleTrack()
@@ -378,7 +403,7 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
 /** Курс для режима «По курсу»: в машине на скорости — курс движения, иначе компас; null — нечем повернуть. */
 private fun courseBearing(h: HeldPosition, compass: Double?, mode: MotionMode): Double? {
     val moving = h.bearingDeg?.takeIf { h.speedMps >= COURSE_MIN_SPEED_MPS }
-    return if (mode == MotionMode.CAR) moving ?: compass else compass ?: moving
+    return if (mode.wheeled) moving ?: compass else compass ?: moving
 }
 
 private fun angleDiff(a: Double, b: Double): Double {
@@ -389,6 +414,7 @@ private fun angleDiff(a: Double, b: Double): Double {
 private fun MotionMode.icon(): Int = when (this) {
     MotionMode.NONE -> R.drawable.ic_block
     MotionMode.WALK -> R.drawable.ic_walk
+    MotionMode.SCOOTER -> R.drawable.ic_scooter
     MotionMode.CAR -> R.drawable.ic_car
 }
 
@@ -684,3 +710,33 @@ private const val EASE_MILLIS = 800
 private const val FOLLOW_STEP_MILLIS = 400
 /** Ниже этой скорости курс движения шумит — поворачиваем по компасу. */
 private const val COURSE_MIN_SPEED_MPS = 2.0
+
+@Composable
+private fun StartPointPrompt(onConfirm: () -> Unit, modifier: Modifier = Modifier) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.start_prompt_title), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.start_prompt_text), style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onConfirm) { Text(stringResource(R.string.start_prompt_yes)) }
+        }
+    }
+}
+
+@Composable
+private fun ModeSuggestionPrompt(
+    suggestion: MotionModeSuggestion,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.mode_suggest_title, suggestion.suggested.displayName), style = MaterialTheme.typography.titleSmall)
+            Text(suggestion.reason, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAccept) { Text(stringResource(R.string.mode_suggest_yes)) }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.mode_suggest_later)) }
+            }
+        }
+    }
+}

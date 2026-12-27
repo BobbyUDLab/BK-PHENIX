@@ -26,6 +26,7 @@ class CoreBehaviorTest {
     @Test
     fun `нижняя граница σ — 5 м пешком и 9 м в машине без RAIM`() {
         assertEquals(5.0, ReportedAccuracy.floorSigmaM(MotionMode.WALK, raimAvailable = false))
+        assertEquals(6.0, ReportedAccuracy.floorSigmaM(MotionMode.SCOOTER, raimAvailable = false))
         assertEquals(9.0, ReportedAccuracy.floorSigmaM(MotionMode.CAR, raimAvailable = false))
         assertEquals(5.0, ReportedAccuracy.floorSigmaM(MotionMode.CAR, raimAvailable = true))
         val core = PhenixCore().apply { motionMode = MotionMode.WALK }

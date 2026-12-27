@@ -101,6 +101,16 @@ class RawLogRecorder(private val directory: File, private val header: () -> Stri
         publish(null)
     }
 
+    /** Удаляет уже выгруженные журналы; файлы текущей записи не трогает. */
+    @Synchronized
+    fun deleteNamed(names: Collection<String>) {
+        val keep = if (isRecording) sessionFiles.map { it.name }.toSet() else emptySet()
+        existingFiles().filter { it.name in names && it.name !in keep }.forEach { it.delete() }
+        publish(null)
+    }
+
+    fun finishedNames(): Set<String> = existingFiles().map { it.name }.toSet()
+
     private fun write(writer: BufferedWriter?, line: String) {
         if (!isRecording || writer == null) return
         try {

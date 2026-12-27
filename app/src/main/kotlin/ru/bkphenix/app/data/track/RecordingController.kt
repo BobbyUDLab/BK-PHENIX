@@ -17,10 +17,15 @@ class RecordingController(
     val recording: Boolean get() = recorder.state.value.recording
 
     fun start() {
+        if (!repository.navigationAllowed.value) {
+            repository.recordEvent("start", "запись ждёт подтверждения стартовой точки")
+            return
+        }
         // Новая запись — с чистого листа (0.8.3): перезапуск источников и сброс состояния прошлой поездки.
         repository.beginSession()
         recorder.start()
         if (!repository.logState.value.recording) repository.startLog()
+        repository.recordEvent("track", "запись начата")
     }
 
     fun stop() {

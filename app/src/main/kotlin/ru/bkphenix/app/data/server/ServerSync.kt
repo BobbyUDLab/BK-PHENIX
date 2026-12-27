@@ -76,6 +76,7 @@ data class ServerState(
     val pending: Int = 0,
     val uploading: Boolean = false,
     val uploadMessage: String? = null,
+    val uploadedCount: Int = 0,
     val resources: List<ResourceRow> = emptyList(),
     val resourcesMessage: String? = null,
     val update: UpdatePhase = UpdatePhase.Unknown,
@@ -108,6 +109,7 @@ class ServerSync(
     private val outbox = File(dir, "outbox")
     private val downloads = File(dir, "dl")
     private val queue = UploadQueue(File(dir, "queue.tsv"))
+    private val uploadedFile = File(dir, "uploaded.txt")
     private val uploadLock = Mutex()
     private val downloadLock = Mutex()
     private var loginJob: Job? = null
@@ -130,6 +132,7 @@ class ServerSync(
             loginName = cred?.loginName,
             needsSetup = cred != null && !settings.configured,
             pending = queue.size(),
+            uploadedCount = uploadedNames().size,
             installedIsRelease = UpdateInstaller.installedIsRelease(app),
             content = settings.uploadContent,
             trimTrackEnds = settings.trimTrackEnds,
@@ -244,6 +247,28 @@ class ServerSync(
         scope.launch { uploadPending(force = true) }
     }
 
+    /** Удаляет локальные журналы и остатки очереди, которые уже выгружены. */
+    fun cleanupUploaded() {
+        scope.launch {
+            val names = uploadedNames()
+            val local = repository.localLogNames()
+            val delete = ru.bkphenix.core.server.UploadedFileCleanup.filesToDelete(local, names)
+            repository.deleteUploadedLogs(delete)
+            outbox.listFiles()?.filter { it.name in names }?.forEach { it.delete() }
+            repository.recordEvent("upload", "удалены уже выгруженные файлы")
+            _state.update { it.copy(uploadMessage = "Удалены уже выгруженные файлы") }
+        }
+    }
+
+    private fun uploadedNames(): Set<String> =
+        if (!uploadedFile.isFile) emptySet() else uploadedFile.readLines().filter { it.isNotBlank() }.toSet()
+
+    private fun rememberUploaded(name: String) {
+        uploadedFile.parentFile?.mkdirs()
+        val all = uploadedNames() + name
+        uploadedFile.writeText(all.joinToString("\n"))
+    }
+
     /**
      * Выгружает очередь. Возвращает true, если очередь пуста. Без [force] соблюдает настройку
      * «только Wi-Fi»; ручной запуск её тоже соблюдает, но сообщает причину ожидания.
@@ -263,8 +288,15 @@ class ServerSync(
             try {
                 c.upload(ServerFormats.uploadPath(device, item.remoteName), file)
                 queue.remove(item)
+                rememberUploaded(item.remoteName)
                 if (file.parentFile == outbox) file.delete()
-                _state.update { it.copy(pending = queue.size()) }
+                else if (file.name == item.remoteName) {
+                    // Уже выгруженный журнал на телефоне больше не нужен.
+                    file.delete()
+                    repository.deleteUploadedLogs(listOf(item.remoteName))
+                }
+                repository.recordEvent("upload", "файл выгружен")
+                _state.update { it.copy(pending = queue.size(), uploadedCount = uploadedNames().size) }
             } catch (e: Exception) {
                 Log.w(TAG, "Выгрузка ${item.remoteName} не выполнена", e)
                 failed = e.message ?: "ошибка выгрузки"

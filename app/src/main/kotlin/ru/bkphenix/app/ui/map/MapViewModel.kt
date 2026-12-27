@@ -65,6 +65,8 @@ class MapViewModel(
     val tunnelPassage: StateFlow<TunnelPassage?> = repository.tunnelPassage
     val snapDecision: StateFlow<SnapDecision?> = repository.snapDecision
     val snappedTrack: StateFlow<List<TrackPoint>> = repository.snappedTrack
+    val modeSuggestion = repository.modeSuggestion
+    val navigationAllowed = repository.navigationAllowed
 
     private val motion = MotionModel(MotionMode.CAR).also { repository.motionMode = it.mode }
     private val _motionMode = MutableStateFlow(motion.mode)
@@ -126,7 +128,10 @@ class MapViewModel(
         }
     }
 
-    private fun current() = PositionFusion.choose(motion.position(clock()), repository.deadReckoningEstimate())
+    private fun current() = PositionFusion.choose(
+        motion.position(clock()),
+        repository.deadReckoningEstimate().takeIf { repository.navigationAllowed.value },
+    )
 
     fun setMotionMode(mode: MotionMode) {
         motion.mode = mode
@@ -143,6 +148,9 @@ class MapViewModel(
     fun clearAnchor() = repository.clearAnchor()
     fun confirmAnchorSuggestion() = repository.confirmAnchorSuggestion()
     fun dismissAnchorSuggestion() = repository.dismissAnchorSuggestion()
+    fun confirmStartPoint() = repository.confirmStartPoint()
+    fun acceptModeSuggestion() = repository.acceptModeSuggestion()
+    fun dismissModeSuggestion() = repository.dismissModeSuggestion()
 
     /** Трек и полный журнал — одной кнопкой. */
     fun toggleTrack() = control.toggle()

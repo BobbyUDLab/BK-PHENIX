@@ -47,6 +47,32 @@ public object TrackPolicy {
     /** Грубая ли сохранённая точка (по записанному состоянию и погрешности). */
     public fun isCoarse(p: TrackPoint): Boolean =
         p.integrity == IntegrityState.SPOOFING_SUSPECTED.name || (p.accuracyM ?: Double.MAX_VALUE) > COARSE_SIGMA_M
+
+    /** Цвет линии трека по уровню доверия записанной точки. */
+    public fun trustBand(p: TrackPoint): TrackTrustBand {
+        val state = p.integrity
+        if (state == IntegrityState.SPOOFING_SUSPECTED.name ||
+            state == IntegrityState.INCONSISTENT.name ||
+            state == IntegrityState.NAV_DATA_CORRUPTED.name
+        ) {
+            return TrackTrustBand.ALARM
+        }
+        if (isCoarse(p) ||
+            state == IntegrityState.SUSPICIOUS.name ||
+            state == IntegrityState.UNCONFIRMED.name ||
+            state == IntegrityState.GNSS_LOST.name
+        ) {
+            return TrackTrustBand.LIMITED
+        }
+        return TrackTrustBand.TRUSTED
+    }
+}
+
+/** Полоса доверия отрезка трека на карте. */
+public enum class TrackTrustBand {
+    TRUSTED,
+    LIMITED,
+    ALARM,
 }
 
 /**
@@ -157,7 +183,11 @@ public class TrackSmoother(
 }
 
 /** Отрезок трека для отрисовки и экспорта. */
-public data class TrackSegment(val points: List<TrackPoint>, val coarse: Boolean)
+public data class TrackSegment(
+    val points: List<TrackPoint>,
+    val coarse: Boolean,
+    val trust: TrackTrustBand = TrackTrustBand.TRUSTED,
+)
 
 /**
  * Деление трека на отрезки: линия не тянется через перерыв больше [maxGapMillis] и через
@@ -175,29 +205,35 @@ public object TrackSegments {
         val result = mutableListOf<TrackSegment>()
         var current = mutableListOf<TrackPoint>()
         var coarse = false
+        var trust = TrackTrustBand.TRUSTED
         fun flush() {
-            if (current.size >= minPoints) result += TrackSegment(current, coarse)
+            if (current.size >= minPoints) result += TrackSegment(current, coarse, trust)
             current = mutableListOf()
         }
         for (p in points) {
             val prev = current.lastOrNull()
             val pCoarse = TrackPolicy.isCoarse(p)
+            val pTrust = TrackPolicy.trustBand(p)
             if (prev != null) {
                 val dtMillis = p.timeMillis - prev.timeMillis
                 val broken = dtMillis <= 0 || dtMillis > maxGapMillis ||
                     prev.point.distanceTo(p.point) / (dtMillis / 1000.0) > maxSpeedMps
                 if (broken) {
                     flush()
-                } else if (pCoarse != coarse) {
+                } else if (pCoarse != coarse || pTrust != trust) {
                     // Смена качества: отрезок закрывается этой точкой, следующий начинается с неё же.
                     current += p
                     flush()
                     current += p
                     coarse = pCoarse
+                    trust = pTrust
                     continue
                 }
             }
-            if (current.isEmpty()) coarse = pCoarse
+            if (current.isEmpty()) {
+                coarse = pCoarse
+                trust = pTrust
+            }
             current += p
         }
         flush()

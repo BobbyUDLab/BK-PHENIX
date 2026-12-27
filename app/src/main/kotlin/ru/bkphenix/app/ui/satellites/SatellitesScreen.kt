@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +31,12 @@ fun SatellitesScreen(viewModel: SatellitesViewModel) {
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        satellitesItems(state)
+    }
+}
+
+/** Содержимое экрана спутников — раздел «Диагностики». */
+fun LazyListScope.satellitesItems(state: SatellitesUiState) {
         item {
             SectionCard("ГНСС-чип") {
                 val caps = state.capabilities
@@ -83,7 +90,6 @@ fun SatellitesScreen(viewModel: SatellitesViewModel) {
                 Text(if (sat.usedInFix) "✓" else "", Modifier.weight(0.3f))
             }
         }
-    }
 }
 
 @Composable

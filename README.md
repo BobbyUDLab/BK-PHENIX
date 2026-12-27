@@ -115,6 +115,7 @@ Android Keystore. Журналы испытаний содержат коорд�
 ./gradlew :tools:replay --args="gnss_log_*.txt --nav BRDC*.rnx.gz"   # контроль ГНСС по журналу GnssLogger
 ./gradlew :tools:learnCells --args="learned.bklc phenix_*.jsonl"     # своя база вышек из журналов
 python3 tools/celldb/build_cell_db.py <выход.bin.gz> 250.csv.gz <MLS или старая база>
+python3 tools/tunnels/build_tunnels.py central-fed-district-latest.osm.pbf BK-PHENIX-tunnels-moscow.bin.gz
 ```
 
 ## Структура
@@ -135,7 +136,7 @@ python3 tools/celldb/build_cell_db.py <выход.bin.gz> 250.csv.gz <MLS или
 - Сотовые вышки: **OpenCelliD** — *OpenCelliD Project is licensed under a Creative Commons Attribution-ShareAlike
   4.0 International License* (производная база распространяется на тех же условиях) и **Mozilla Location Service**
   (CC0 1.0).
-- Дороги: © участники **OpenStreetMap**, ODbL 1.0.
+- Дороги и автомобильные тоннели: © участники **OpenStreetMap**, ODbL 1.0.
 - Рельеф: **Copernicus DEM GLO-90** — *© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided
   under COPERNICUS by the European Union and ESA; all rights reserved*. Геоид EGM2008 (NGA) — общественное достояние.
 

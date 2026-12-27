@@ -17,7 +17,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -75,6 +77,10 @@ import ru.bkphenix.app.ui.components.AnchorPrompt
 import ru.bkphenix.app.data.map.MapFileState
 import ru.bkphenix.app.data.roads.RoadGraphState
 import ru.bkphenix.app.data.terrain.TerrainState
+import ru.bkphenix.app.data.tunnels.TunnelState
+import ru.bkphenix.app.data.tunnels.TunnelStore
+import ru.bkphenix.core.tunnels.TunnelPassage
+import ru.bkphenix.core.tunnels.TunnelPresence
 import ru.bkphenix.core.terrain.VerticalCheck
 import kotlin.math.abs
 import ru.bkphenix.app.data.roads.RoadGraphStore
@@ -126,12 +132,20 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
     val roadGraph by viewModel.roadGraph.collectAsStateWithLifecycle()
     val terrain by viewModel.terrain.collectAsStateWithLifecycle()
     val vertical by viewModel.vertical.collectAsStateWithLifecycle()
+    val tunnels by viewModel.tunnelLayer.collectAsStateWithLifecycle()
+    val tunnelPassage by viewModel.tunnelPassage.collectAsStateWithLifecycle()
+    val snap by viewModel.snapDecision.collectAsStateWithLifecycle()
+    val snappedTrack by viewModel.snappedTrack.collectAsStateWithLifecycle()
     val terrainPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importTerrain)
     }
     val roadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importRoads)
     }
+    val tunnelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importTunnels)
+    }
+    val scope = rememberCoroutineScope()
     val northUp by viewModel.northUp.collectAsStateWithLifecycle()
     val heading by viewModel.heading.collectAsStateWithLifecycle()
     val logState by viewModel.logState.collectAsStateWithLifecycle()
@@ -184,8 +198,14 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
     }
 
     val showSources by viewModel.showSources.collectAsStateWithLifecycle()
-    LaunchedEffect(style, solution, held, track, road, showSources) {
-        style?.let { MapLayers.update(it, solution, held, track, road.takeIf { motionMode != MotionMode.NONE }, showSources) }
+    LaunchedEffect(style, solution, held, track, road, showSources, snappedTrack, snap) {
+        style?.let {
+            MapLayers.update(
+                it, solution, held, track, road.takeIf { motionMode != MotionMode.NONE }, showSources,
+                snapped = snappedTrack,
+                showSnapped = motionMode == MotionMode.CAR && snap?.consistent == true,
+            )
+        }
     }
     // «Север вверх»: поворот пальцами выключен, чтобы карта случайно не разворачивалась; «По курсу» — включён.
     LaunchedEffect(map, northUp) {
@@ -276,6 +296,17 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
                     LayerItem(R.drawable.ic_road, stringResource(R.string.map_layer_roads), roadsLabel(roadGraph)) {
                         layersOpen = false; roadPicker.launch(arrayOf("*/*"))
                     }
+                    LayerItem(R.drawable.ic_road, stringResource(R.string.map_layer_tunnels), tunnelsLabel(tunnels)) {
+                        layersOpen = false; tunnelPicker.launch(arrayOf("*/*"))
+                    }
+                    LayerItem(R.drawable.ic_timeline, stringResource(R.string.map_layer_snapped), stringResource(R.string.map_layer_snapped_hint)) {
+                        layersOpen = false
+                        scope.launch {
+                            val file = viewModel.exportSnappedGpx()
+                            if (file == null) Toast.makeText(context, R.string.track_export_empty, Toast.LENGTH_SHORT).show()
+                            else shareSnapped(context, file)
+                        }
+                    }
                     LayerItem(R.drawable.ic_map, stringResource(R.string.map_layer_map), stringResource(R.string.map_layer_ready)) {
                         layersOpen = false; onReimport()
                     }
@@ -296,6 +327,7 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
         SpeedPanel(
             Modifier.align(Alignment.BottomStart).padding(8.dp),
             held, solution, heightLine(terrain, vertical), roadLine(motionMode, roadGraph, road), vertical, road.takeIf { motionMode != MotionMode.NONE },
+            tunnelLine(motionMode, tunnels, tunnelPassage),
         )
 
         // Снизу справа — действия.
@@ -441,6 +473,42 @@ private fun terrainLabel(t: TerrainState): String = when (t) {
 }
 
 @Composable
+private fun tunnelsLabel(t: TunnelState): String = when (t) {
+    is TunnelState.Ready -> stringResource(R.string.map_layer_ready)
+    is TunnelState.Importing -> stringResource(R.string.map_importing, t.copiedBytes / (1 shl 20))
+    is TunnelState.Loading -> stringResource(R.string.map_tunnels_loading)
+    is TunnelState.Failed -> t.message
+    is TunnelState.Missing -> stringResource(R.string.map_layer_missing)
+}
+
+@Composable
+private fun tunnelLine(mode: MotionMode, layer: TunnelState, passage: TunnelPassage?): String? {
+    if (mode != MotionMode.CAR) return null
+    return when (layer) {
+        is TunnelState.Missing -> stringResource(R.string.map_tunnels_missing)
+        is TunnelState.Failed -> layer.message
+        is TunnelState.Loading -> stringResource(R.string.map_tunnels_loading)
+        is TunnelState.Importing -> stringResource(R.string.map_importing, layer.copiedBytes / (1 shl 20))
+        is TunnelState.Ready -> when (passage?.presence) {
+            TunnelPresence.INSIDE -> stringResource(R.string.map_tunnel_inside)
+            TunnelPresence.NEAR -> stringResource(R.string.map_tunnel_near)
+            TunnelPresence.EXITING -> stringResource(R.string.map_tunnel_exit)
+            else -> null
+        }?.let { "$it · ${TunnelStore.SOURCE}" }
+    }
+}
+
+private fun shareSnapped(context: android.content.Context, file: File) {
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.logs", file)
+    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "application/gpx+xml"
+        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(android.content.Intent.createChooser(intent, file.name))
+}
+
+@Composable
 private fun roadsLabel(g: RoadGraphState): String = when (g) {
     is RoadGraphState.Ready -> stringResource(R.string.map_layer_ready)
     is RoadGraphState.Importing -> stringResource(R.string.map_importing, g.copiedBytes / (1 shl 20))
@@ -482,6 +550,7 @@ private fun SpeedPanel(
     roadText: Pair<String, Boolean>?,
     vertical: VerticalCheck?,
     road: MatchResult?,
+    tunnelText: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val status = LocalStatusColors.current
@@ -533,6 +602,7 @@ private fun SpeedPanel(
             if (expanded) {
                 heightText?.let { (t, alarm) -> Text(t, style = MaterialTheme.typography.bodySmall, color = if (alarm) status.bad else MaterialTheme.colorScheme.onSurface) }
                 roadText?.let { (t, alarm) -> Text(t, style = MaterialTheme.typography.bodySmall, color = if (alarm) status.bad else MaterialTheme.colorScheme.onSurface) }
+                tunnelText?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (held != null) Text(trust.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

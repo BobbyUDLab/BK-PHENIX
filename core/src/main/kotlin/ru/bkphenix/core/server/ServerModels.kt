@@ -47,7 +47,7 @@ public object ServerFormats {
     public const val UPDATES_DIR: String = "updates"
 
     /** Виды ресурсов, которые приложение умеет загружать. */
-    public val KNOWN_KINDS: Set<String> = setOf("map", "roads", "terrain")
+    public val KNOWN_KINDS: Set<String> = setOf("map", "roads", "terrain", "tunnels")
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
 

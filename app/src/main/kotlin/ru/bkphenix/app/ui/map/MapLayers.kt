@@ -30,6 +30,7 @@ import ru.bkphenix.core.roads.MatchResult
 /** Слои приложения поверх базовой карты: трек, источники, якорь, позиция с кругом ошибки. */
 internal object MapLayers {
     private const val TRACK = "bk-track"
+    private const val SNAPPED = "bk-snapped"
     private const val SOURCES = "bk-sources"
     private const val ANCHOR = "bk-anchor"
     private const val POSITION = "bk-position"
@@ -40,7 +41,7 @@ internal object MapLayers {
 
     fun install(style: Style, oled: Boolean = false) {
         dark = oled
-        listOf(TRACK, SOURCES, ANCHOR, ROAD, POSITION).forEach { style.addSource(GeoJsonSource(it)) }
+        listOf(TRACK, SNAPPED, SOURCES, ANCHOR, ROAD, POSITION).forEach { style.addSource(GeoJsonSource(it)) }
         // Трек — отрезками: сплошная линия — обычные точки, пунктир — грубые (сеть, счисление, якорь при подмене).
         val trackColor = if (oled) PhenixPalette.hex(PhenixPalette.ORANGE) else "#E0457B"
         style.addLayer(
@@ -58,6 +59,16 @@ internal object MapLayers {
                 PropertyFactory.lineWidth(3f),
                 PropertyFactory.lineOpacity(0.6f),
                 PropertyFactory.lineDasharray(arrayOf(1.5f, 1.5f)),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            ),
+        )
+        // Привязанный трек — отдельный слой, только пока привязка согласована. Честный трек не подменяется.
+        style.addLayer(
+            LineLayer(SNAPPED, SNAPPED).withProperties(
+                PropertyFactory.lineColor(if (oled) PhenixPalette.hex(PhenixPalette.GOLD) else "#2E7D32"),
+                PropertyFactory.lineWidth(3f),
+                PropertyFactory.lineOpacity(0.9f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
             ),
         )
@@ -122,7 +133,11 @@ internal object MapLayers {
     /** Последний нарисованный трек: перестраиваем линию, только когда он изменился (0.8.1, мерцание при движении). */
     private var drawnTrackSize = -1
     private var drawnTrackLast: TrackPoint? = null
+    private var drawnSnappedSize = -1
+    private var drawnSnappedLast: TrackPoint? = null
+    private var drawnSnappedVisible = false
     private var drawnStyle: Style? = null
+    private var lastOverlayMillis = 0L
 
     /**
      * @param showSources круги всех источников (соты на сотни метров, сеть, счисление). В 0.8 рисовались каждую секунду
@@ -135,26 +150,40 @@ internal object MapLayers {
         track: List<TrackPoint>,
         road: MatchResult? = null,
         showSources: Boolean = false,
+        snapped: List<TrackPoint> = emptyList(),
+        showSnapped: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis(),
     ) {
+        val styleChanged = style !== drawnStyle
+        if (styleChanged) {
+            drawnTrackSize = -1
+            drawnSnappedSize = -1
+            lastOverlayMillis = 0L
+        }
+        // Честный трек: дописываем хвост, только когда появились новые точки.
+        if (styleChanged || track.size != drawnTrackSize || track.lastOrNull() != drawnTrackLast) {
+            style.getSourceAs<GeoJsonSource>(TRACK)?.setGeoJson(trackFeatures(track))
+            drawnStyle = style
+            drawnTrackSize = track.size
+            drawnTrackLast = track.lastOrNull()
+        }
+        if (styleChanged || showSnapped != drawnSnappedVisible || snapped.size != drawnSnappedSize || snapped.lastOrNull() != drawnSnappedLast) {
+            val features = if (showSnapped && snapped.size >= 2) {
+                listOf(Feature.fromGeometry(LineString.fromLngLats(snapped.map { it.point.toPoint() })))
+            } else emptyList()
+            style.getSourceAs<GeoJsonSource>(SNAPPED)?.setGeoJson(FeatureCollection.fromFeatures(features))
+            drawnSnappedSize = snapped.size
+            drawnSnappedLast = snapped.lastOrNull()
+            drawnSnappedVisible = showSnapped
+        }
+        // Позиция, круги и линия к дороге — не чаще 4 раз в секунду: меньше мерцания при движении.
+        if (!styleChanged && nowMillis - lastOverlayMillis < OVERLAY_MIN_INTERVAL_MS) return
+        lastOverlayMillis = nowMillis
         style.getSourceAs<GeoJsonSource>(ROAD)?.setGeoJson(
             FeatureCollection.fromFeatures(
                 road?.matched?.let { m -> listOf(Feature.fromGeometry(LineString.fromLngLats(listOf(road.raw.toPoint(), m.toPoint()))), Feature.fromGeometry(m.toPoint())) }.orEmpty(),
             ),
         )
-        if (style !== drawnStyle || track.size != drawnTrackSize || track.lastOrNull() != drawnTrackLast) {
-            style.getSourceAs<GeoJsonSource>(TRACK)?.setGeoJson(
-                FeatureCollection.fromFeatures(
-                    TrackSegments.split(track).map { seg ->
-                        Feature.fromGeometry(LineString.fromLngLats(seg.points.map { it.point.toPoint() })).apply {
-                            addBooleanProperty("coarse", seg.coarse)
-                        }
-                    },
-                ),
-            )
-            drawnStyle = style
-            drawnTrackSize = track.size
-            drawnTrackLast = track.lastOrNull()
-        }
         val sources = mutableListOf<Feature>()
         solution?.comparison?.takeIf { showSources }?.let { c ->
             c.accepted.forEach { sources += marker(it.point, it.accuracyM, it.source.color(), it.source.displayName, 0.08) }
@@ -203,9 +232,19 @@ internal object MapLayers {
             addStringProperty("color", color)
         }
 
+    private fun trackFeatures(track: List<TrackPoint>): FeatureCollection =
+        FeatureCollection.fromFeatures(
+            TrackSegments.split(track).map { seg ->
+                Feature.fromGeometry(LineString.fromLngLats(seg.points.map { it.point.toPoint() })).apply {
+                    addBooleanProperty("coarse", seg.coarse)
+                }
+            },
+        )
+
     private fun GeoPoint.toPoint(): Point = Point.fromLngLat(longitude, latitude)
 
     private const val CIRCLE_STEPS = 48
+    private const val OVERLAY_MIN_INTERVAL_MS = 250L
     private val POSITION_COLOR get() = if (dark) PhenixPalette.hex(PhenixPalette.CYAN) else "#1A73E8"
     private val ROAD_COLOR get() = if (dark) PhenixPalette.hex(PhenixPalette.GOLD) else "#6D4C41"
     private val HELD_COLOR get() = if (dark) "#A9B8CC" else "#8A8F98"

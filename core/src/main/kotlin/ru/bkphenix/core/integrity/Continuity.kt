@@ -111,6 +111,14 @@ public class ContinuityMonitor(private val config: ContinuityConfig = Continuity
         clearStreak()
     }
 
+    /**
+     * Мягкий выход из тоннеля: первые фиксы после проезда учитываются с увеличенной σ,
+     * даже если перерыв ГНСС был короче [ContinuityConfig.resetGapMillis].
+     */
+    public fun beginWarmup(nowMillis: Long) {
+        warmupUntil = max(warmupUntil, nowMillis + config.warmupMillis)
+    }
+
     private fun clearStreak() {
         rejectStreak = 0
         lastRejected = null

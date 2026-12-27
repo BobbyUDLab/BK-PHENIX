@@ -12,6 +12,8 @@ import ru.bkphenix.core.gnss.GnssIntegrityProcessor
 import ru.bkphenix.core.gnss.GnssIntegrityResult
 import ru.bkphenix.core.gnss.NavigationSubframe
 import ru.bkphenix.core.gnss.RawGnssEpoch
+import ru.bkphenix.core.geo.ReportedAccuracy
+import ru.bkphenix.core.gnss.RaimStatus
 import ru.bkphenix.core.integrity.AlarmFilter
 import ru.bkphenix.core.integrity.CompositeIntegrityEngine
 import ru.bkphenix.core.integrity.ConsistencyIntegrityEngine
@@ -19,8 +21,11 @@ import ru.bkphenix.core.integrity.ContinuityMonitor
 import ru.bkphenix.core.integrity.HammingIntegrityEngine
 import ru.bkphenix.core.integrity.IntegrityContext
 import ru.bkphenix.core.integrity.IntegrityEngine
+import ru.bkphenix.core.integrity.IntegrityHold
 import ru.bkphenix.core.integrity.IntegrityReport
 import ru.bkphenix.core.integrity.IntegrityState
+import ru.bkphenix.core.radio.CellOutlierFilter
+import ru.bkphenix.core.track.MotionMode
 import kotlin.math.max
 import kotlin.math.sqrt
 import ru.bkphenix.core.integrity.NavigationWord
@@ -55,7 +60,17 @@ public class PhenixCore(
     public val gnssProcessor: GnssIntegrityProcessor = GnssIntegrityProcessor(),
     public val continuity: ContinuityMonitor = ContinuityMonitor(),
     private val alarmFilter: AlarmFilter = AlarmFilter(),
+    private val integrityHold: IntegrityHold = IntegrityHold(),
 ) {
+    public var motionMode: MotionMode = MotionMode.WALK
+
+    public fun reset() {
+        continuity.reset()
+        alarmFilter.reset()
+        integrityHold.reset()
+        comparator.reset()
+    }
+
     public fun solve(
         observations: List<PositionObservation>,
         nowMillis: Long,
@@ -78,15 +93,20 @@ public class PhenixCore(
         }
         // Кинематика и непрерывность: скачок GNSS отсекается до компаратора.
         val continuityResult = continuity.check(observations + listOfNotNull(wls), nowMillis)
+        val gnssKept = continuityResult.dropped.none { SourceGroup.GNSS_SIGNAL in it.origin } &&
+            continuityResult.kept.any { SourceGroup.GNSS_SIGNAL in it.origin && it.source != PositionSource.NETWORK }
+        val (keptAfterCells, cellOutliers) = CellOutlierFilter.rejectOutliers(
+            continuityResult.kept, gnssContinuous = gnssKept,
+        )
         // Якорь проверяется против решения без него, а в итоговом решении он решает спор групп.
-        val unanchored = comparator.compare(continuityResult.kept)
+        val unanchored = comparator.compare(keptAfterCells)
         val anchorObs = anchorManager.observation(nowMillis)
         // Только актуальный якорь решает спор групп; устаревший — обычный голос и никого не отсеивает
         // (0.5.1, авто: старый якорь с ростом σ 3 м/с отсеивал все источники, позиция замирала, трек не шёл).
         val compared = when {
             anchorObs == null -> unanchored
-            anchorManager.isPriority -> comparator.compare(continuityResult.kept, priority = anchorObs)
-            else -> comparator.compare(continuityResult.kept + anchorObs)
+            anchorManager.isPriority -> comparator.compare(keptAfterCells, priority = anchorObs)
+            else -> comparator.compare(keptAfterCells + anchorObs)
         }
         var comparison = compared.copy(rejected = compared.rejected + continuityResult.dropped)
         // При сырых данных время сверяет детектор NITZ с подробностями; общий движок его не дублирует.
@@ -102,6 +122,20 @@ public class PhenixCore(
             integrity = IntegrityReport.merge(listOf(integrity, if (nitz) gnss.report else filtered))
         }
         integrity = IntegrityReport.merge(listOf(integrity, continuityResult.report))
+        if (cellOutliers.isNotEmpty()) {
+            val gnssPoint = keptAfterCells.filter { SourceGroup.GNSS_SIGNAL in it.origin }.minByOrNull { it.accuracyM }?.point
+            val dist = gnssPoint?.let { g -> cellOutliers.minOf { it.point.distanceTo(g) } } ?: 0.0
+            integrity = IntegrityReport.merge(
+                listOf(
+                    integrity,
+                    IntegrityReport(
+                        IntegrityState.SUSPICIOUS,
+                        listOf("Сотовая позиция в ${dist.toInt()} м от непрерывной ГНСС отброшена как ошибка базы"),
+                    ),
+                ),
+            )
+        }
+        integrity = integrityHold.filter(integrity)
         val spoof = integrity.state == IntegrityState.SPOOFING_SUSPECTED
         val calm = integrity.state !in ALARM_STATES
         val anchor = anchorManager.evaluate(
@@ -160,8 +194,11 @@ public class PhenixCore(
             point = if (usesAnchorFallback) anchor.propagatedPoint ?: anchor.anchor?.point else est,
             // Нижняя граница σ итога 2 м (R95 ≈ 5 м): «±3 м» в поле почти недостижимо (полевые испытания 08–12.11.2026),
             // а слияние нескольких источников с оптимистичной σ чипа давало σ < 1 м.
-            accuracyM = (if (usesAnchorFallback) anchor.propagatedSigmaM ?: anchor.anchor?.accuracyM else estAcc)
-                ?.coerceAtLeast(MIN_REPORTED_SIGMA_M),
+            accuracyM = ReportedAccuracy.apply(
+                if (usesAnchorFallback) anchor.propagatedSigmaM ?: anchor.anchor?.accuracyM else estAcc,
+                motionMode,
+                raimAvailable = gnss?.raim?.status == RaimStatus.OK || gnss?.raim?.status == RaimStatus.EXCLUDED,
+            ),
             integrity = integrity,
             anchor = anchor,
             comparison = comparison,
@@ -178,7 +215,6 @@ public class PhenixCore(
 
         /** Нижняя граница σ собственного решения: модель ошибок псевдодальностей оптимистична. */
         const val MIN_WLS_SIGMA_M = 3.0
-        const val MIN_REPORTED_SIGMA_M = 2.0
         const val NETWORK_GATE_SIGMA = 4.0
         const val NETWORK_MIN_GATE_M = 1_000.0
         const val NETWORK_LAG_SPEED_MPS = 40.0

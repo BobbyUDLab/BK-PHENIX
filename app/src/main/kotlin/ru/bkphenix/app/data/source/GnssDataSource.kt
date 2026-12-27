@@ -11,7 +11,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import android.os.SystemClock
+import ru.bkphenix.core.gnss.DeviceGnssProfileSelector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +44,10 @@ import ru.bkphenix.core.model.SatelliteStatus
  */
 // Разрешения проверяются через Permissions, SecurityException перехватывается в guarded().
 @SuppressLint("MissingPermission")
-class GnssDataSource(private val context: Context) : DataSource("ГНСС") {
+class GnssDataSource(
+    private val context: Context,
+    private val profiles: DeviceGnssProfileSelector = DeviceGnssProfileSelector(),
+) : DataSource("ГНСС") {
     private val manager = context.getSystemService(LocationManager::class.java)
     // Отдельный поток для колбэков: не зависим от загрузки главного потока и его Looper.
     private val callbackThread = HandlerThread("bkphenix-gnss").apply { start() }
@@ -54,6 +62,12 @@ class GnssDataSource(private val context: Context) : DataSource("ГНСС") {
 
     /** Сколько раз чип прислал GnssStatus: 0 при работающих измерениях — признак урезанного HAL. */
     val statusCallbacks: StateFlow<Long> = _statusCallbacks.asStateFlow()
+
+    @Volatile var measurementRestarts: Int = 0
+        private set
+
+    @Volatile var lastMeasurementElapsedMs: Long = 0L
+        private set
 
     private val _measurementsStatus = MutableStateFlow<SourceStatus>(SourceStatus.Idle)
     val measurementsStatus: StateFlow<SourceStatus> = _measurementsStatus.asStateFlow()
@@ -130,8 +144,11 @@ class GnssDataSource(private val context: Context) : DataSource("ГНСС") {
             awaitClose { }
             return@callbackFlow
         }
+        var lastMeasurementAt = SystemClock.elapsedRealtime()
         val callback = object : GnssMeasurementsEvent.Callback() {
             override fun onGnssMeasurementsReceived(event: GnssMeasurementsEvent) {
+                lastMeasurementAt = SystemClock.elapsedRealtime()
+                lastMeasurementElapsedMs = lastMeasurementAt
                 _measurementsStatus.value = SourceStatus.Active
                 logSink?.takeIf { it.isRecording }?.let { event.log(it) }
                 trySend(event.toBatch())
@@ -156,6 +173,29 @@ class GnssDataSource(private val context: Context) : DataSource("ГНСС") {
             }
         } == true
         _measurementsStatus.value = if (ok) SourceStatus.Waiting else SourceStatus.Unsupported("Регистрация отклонена")
+        // Сеанс 0.8.2: сырые измерения остановились вместе с записью. Если статус спутников жив,
+        // а измерений нет дольше порога профиля — перерегистрировать callback.
+        if (ok) launch {
+            var lastRestart = 0L
+            while (isActive) {
+                delay(5_000L)
+                val now = SystemClock.elapsedRealtime()
+                val stale = profiles.profile.measurementsStaleMs
+                if (now - lastMeasurementAt > stale && now - lastRestart > stale) {
+                    lastRestart = now
+                    measurementRestarts++
+                    guarded("unregisterGnssMeasurementsCallback") { m.unregisterGnssMeasurementsCallback(callback) }
+                    guarded("registerGnssMeasurementsCallback") {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            m.registerGnssMeasurementsCallback(executor, callback)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            m.registerGnssMeasurementsCallback(callback, handler)
+                        }
+                    }
+                }
+            }
+        }
         awaitClose { guarded("unregisterGnssMeasurementsCallback") { m.unregisterGnssMeasurementsCallback(callback) } }
     }
 

@@ -129,6 +129,7 @@ class PhenixRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Монотонное время в мс в базе ИИБ (elapsedRealtime). */
     private val realtime: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val gnssProfiles: ru.bkphenix.core.gnss.DeviceGnssProfileSelector = ru.bkphenix.core.gnss.DeviceGnssProfileSelector(),
 ) {
     /** Ядро не потокобезопасно: все обращения — через один поток. */
     private val coreDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -160,6 +161,7 @@ class PhenixRepository(
     private val barometer = BarometricAltimeter()
     private var vertical: Pair<TerrainModel, VerticalIntegrityMonitor>? = null
     private var lastGps: RawLocation? = null
+    private var lastGpsElapsedMs = 0L
     private val _verticalCheck = MutableStateFlow<VerticalCheck?>(null)
     private val _diagnostics = MutableStateFlow<EpochDiagnostics?>(null)
     val diagnostics: StateFlow<EpochDiagnostics?> = _diagnostics.asStateFlow()
@@ -191,6 +193,7 @@ class PhenixRepository(
     val satellitesFromMeasurements: StateFlow<Boolean> = _satellitesFromMeasurements.asStateFlow()
     val satelliteStatusCallbacks: StateFlow<Long> get() = gnss.statusCallbacks
     private var lastStatusAtMillis = 0L
+    private var lastStatusElapsedMs = 0L
     private val _measurements = MutableStateFlow<MeasurementSummary?>(null)
     val measurements: StateFlow<MeasurementSummary?> = _measurements.asStateFlow()
     private val _navigation = MutableStateFlow(NavigationStats())
@@ -214,7 +217,7 @@ class PhenixRepository(
     /** Режим счисления (пешком/авто); задаётся с карты. */
     var motionMode: MotionMode
         get() = deadReckoning.mode
-        set(value) { deadReckoning.mode = value; core.anchorManager.motionMode = value }
+        set(value) { deadReckoning.mode = value; core.anchorManager.motionMode = value; core.motionMode = value }
 
     /** Текущая оценка счисления пути или null. */
     fun deadReckoningEstimate(): InertialEstimate? = deadReckoning.estimate(realtime())
@@ -280,6 +283,7 @@ class PhenixRepository(
                 if (raw.provider == "gps") {
                     gnssTimeOffsetMs = raw.timeMillis - clock()
                     lastGps = raw
+                    lastGpsElapsedMs = raw.elapsedRealtimeNanos / 1_000_000L
                 }
                 if (logRecorder.isRecording) {
                     logRecorder.text(
@@ -292,6 +296,7 @@ class PhenixRepository(
             }
             collectSafely(gnss.satellites()) {
                 lastStatusAtMillis = clock()
+                lastStatusElapsedMs = realtime()
                 _satellitesFromMeasurements.value = false
                 _satellites.value = it
             }
@@ -381,6 +386,7 @@ class PhenixRepository(
         deadReckoning.reset()
         core.continuity.reset()
         motionMonitor.reset()
+        core.reset()
         pedestrianSmoother.reset()
         altitudeVeto.reset()
         offRoad.reset()
@@ -544,6 +550,13 @@ class PhenixRepository(
 
     private fun solveEpoch() {
         val now = clock()
+        core.motionMode = motionMode
+        gnssProfiles.observe(
+            nowElapsedMs = realtime(),
+            lastFixElapsedMs = lastGpsElapsedMs,
+            lastStatusElapsedMs = lastStatusElapsedMs,
+            lastMeasurementsElapsedMs = gnss.lastMeasurementElapsedMs,
+        )
         val time = buildList {
             // Время по часам приёмника точнее времени Location; если сырых данных нет — берём Location.
             (rawTimeOffsetMs ?: gnssTimeOffsetMs)?.let { add(TimeObservation(TimeSource.GNSS, now + it, GNSS_TIME_UNCERTAINTY_MS)) }

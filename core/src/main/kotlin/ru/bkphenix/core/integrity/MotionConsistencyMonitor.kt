@@ -61,11 +61,13 @@ public class MotionConsistencyMonitor(
         val speed = speedOver(SPEED_WINDOW_MS)
         if (motion == null || speed == null) return result(null, null, speed)
 
+        val walkLimit = if (bad > 0 || vetoed) maxWalkSpeedMps * CLEAR_SPEED_FACTOR else maxWalkSpeedMps
+        val stillLimit = if (bad > 0 || vetoed) maxStillSpeedMps * CLEAR_SPEED_FACTOR else maxStillSpeedMps
         val reason = when {
             corroborated -> null
-            stepsRule && motion.walking && speed > maxWalkSpeedMps ->
+            stepsRule && motion.walking && speed > walkLimit ->
                 "ГНСС движется ${kmh(speed)} км/ч, а датчики видят шаги (${motion.steps} за 10 с) — возможна подмена ГНСС"
-            motion.stationaryS >= minStillS && speed > maxStillSpeedMps ->
+            motion.stationaryS >= minStillS && speed > stillLimit ->
                 "ГНСС движется ${kmh(speed)} км/ч, а телефон неподвижен ${motion.stationaryS.roundToInt()} с — возможна подмена ГНСС"
             else -> null
         }
@@ -120,6 +122,7 @@ public class MotionConsistencyMonitor(
         const val HISTORY_MS = 40_000L
         const val SPEED_WINDOW_MS = 10_000L
         const val MIN_SPEED_SPAN_S = 5.0
+        const val CLEAR_SPEED_FACTOR = 0.85
         /** Курс ГНСС сравнивается по отрезкам 5 с, оканчивающимся 25 и 5 с назад — как поворот гироскопа (25…5 с). */
         const val SEGMENT_MS = 5_000L
         const val TURN_FROM_MS = 20_000L

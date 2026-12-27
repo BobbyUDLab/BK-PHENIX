@@ -18,11 +18,15 @@ import kotlinx.coroutines.flow.callbackFlow
 import ru.bkphenix.app.data.model.RawLocation
 import ru.bkphenix.app.data.model.SourceStatus
 import ru.bkphenix.app.permissions.Permissions
+import ru.bkphenix.core.gnss.DeviceGnssProfileSelector
 
 /** Координаты от AOSP LocationManager: провайдеры gps, network и passive. Без GMS. */
 // Разрешения проверяются через Permissions, SecurityException перехватывается в guarded().
 @SuppressLint("MissingPermission")
-class LocationDataSource(private val context: Context) : DataSource("Местоположение") {
+class LocationDataSource(
+    private val context: Context,
+    private val profiles: DeviceGnssProfileSelector = DeviceGnssProfileSelector(),
+) : DataSource("Местоположение") {
     private val manager = context.getSystemService(LocationManager::class.java)
 
     fun locations(): Flow<RawLocation> = callbackFlow {
@@ -74,7 +78,8 @@ class LocationDataSource(private val context: Context) : DataSource("Место�
             while (isActive) {
                 delay(WATCHDOG_TICK_MS)
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastGpsAt > GPS_STALE_MS && now - lastRestart > GPS_RESTART_MIN_MS) {
+                val profile = profiles.profile
+                if (now - lastGpsAt > profile.gpsStaleMs && now - lastRestart > profile.gpsRestartMinMs) {
                     lastRestart = now
                     restarts++
                     guarded("removeUpdates") { manager.removeUpdates(listener) }
@@ -95,8 +100,6 @@ class LocationDataSource(private val context: Context) : DataSource("Место�
 
     companion object {
         private const val WATCHDOG_TICK_MS = 10_000L
-        private const val GPS_STALE_MS = 60_000L
-        private const val GPS_RESTART_MIN_MS = 120_000L
         private val PROVIDERS = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
         private const val INTERVAL_MS = 1_000L
 

@@ -1,6 +1,5 @@
 package ru.bkphenix.core.inertial
 
-import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -36,7 +35,7 @@ public class ZuptDetector(
 }
 
 /** Шаг пешехода: время пика и оценка длины. */
-public data class Step(val timeNanos: Long, val lengthM: Double)
+public data class Step(val timeNanos: Long, val lengthM: Double, val weinbergFactor: Double = 0.0)
 
 /**
  * Детектор шагов для PDR: пики сглаженного модуля ускорения выше порога, не чаще [minIntervalNanos].
@@ -45,9 +44,11 @@ public data class Step(val timeNanos: Long, val lengthM: Double)
 public class StepDetector(
     private val peakThreshold: Double = 1.2,
     private val minIntervalNanos: Long = 300_000_000L,
-    private val weinbergK: Double = 0.48,
+    weinbergK: Double = 0.48,
     private val smoothing: Double = 0.25,
+    private val lengthModel: StepLengthModel = StepLengthModel(weinbergK),
 ) {
+    public val stepLength: StepLengthModel get() = lengthModel
     private var filtered = Double.NaN
     private var prev = 0.0
     private var rising = false
@@ -63,8 +64,8 @@ public class StepDetector(
         max = maxOf(max, filtered)
         var step: Step? = null
         if (rising && filtered < prev && prev > peakThreshold && lastStep.let { it == null || timeNanos - it >= minIntervalNanos }) {
-            val length = (weinbergK * (max - min).pow(0.25)).coerceIn(MIN_STEP_M, MAX_STEP_M)
-            step = Step(timeNanos, length)
+            val length = lengthModel.lengthM(max - min)
+            step = Step(timeNanos, length, lengthModel.weinbergFactor(max - min))
             lastStep = timeNanos
             min = filtered
             max = filtered
@@ -85,8 +86,6 @@ public class StepDetector(
 
     private companion object {
         const val GRAVITY = 9.80665
-        const val MIN_STEP_M = 0.3
-        const val MAX_STEP_M = 1.2
     }
 }
 

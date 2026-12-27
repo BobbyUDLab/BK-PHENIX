@@ -2,6 +2,7 @@ package ru.bkphenix.app
 
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import ru.bkphenix.app.data.PhenixRepository
 import ru.bkphenix.app.data.cells.AssetCellTowerDatabase
 import ru.bkphenix.app.data.map.MapFileStore
@@ -21,6 +22,7 @@ import ru.bkphenix.app.data.track.TrackRecorder
 import ru.bkphenix.app.ui.theme.ThemePreferences
 import ru.bkphenix.app.data.roads.RoadGraphStore
 import ru.bkphenix.app.data.terrain.TerrainStore
+import ru.bkphenix.app.data.server.ServerSync
 import java.io.File
 
 /** Ручное внедрение зависимостей: один репозиторий на процесс. */
@@ -49,6 +51,17 @@ class AppContainer(context: Context) {
                     platform = Build.VERSION.RELEASE,
                 )
             },
+        ).also { it.powerInfo = ::powerInfo }
+    }
+
+    /** Состояние питания для записей журнала о перерывах в обработке (0.8.3). */
+    private fun powerInfo(): Map<String, Any?> {
+        val pm = app.getSystemService(PowerManager::class.java) ?: return emptyMap()
+        return mapOf(
+            "interactive" to pm.isInteractive,
+            "deviceIdle" to pm.isDeviceIdleMode,
+            "powerSave" to pm.isPowerSaveMode,
+            "ignoringBatteryOptimizations" to pm.isIgnoringBatteryOptimizations(app.packageName),
         )
     }
 
@@ -56,7 +69,13 @@ class AppContainer(context: Context) {
         TrackRecorder(TrackDatabase.create(app).tracks(), repository.solution, File(app.filesDir, "gpx"))
     }
 
-    val recording: RecordingController by lazy { RecordingController(trackRecorder, repository) }
+    val recording: RecordingController by lazy {
+        RecordingController(trackRecorder, repository) { trackId, logs -> serverSync.onRecordingFinished(trackId, logs) }
+    }
+
+    val serverSync: ServerSync by lazy {
+        ServerSync(app, repository, trackRecorder, mapFiles, roadGraphs, terrainFiles)
+    }
 
     val mapFiles: MapFileStore by lazy { MapFileStore(app) }
 

@@ -7,11 +7,16 @@
     <!-- Загрузка запасных broadcast-эфемерид RINEX для чипов без навигационных сообщений. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Сервер владельца: выгрузка журналов по выбранной сети, установка обновлений по воздуху. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Удержание процессора, пока пишется лог или трек при выключенном экране. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 0.8.3: запрос исключения из оптимизации батареи перед записью (сон обработки 18.11.2026). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Wi-Fi RTT используется для определения местоположения, поэтому без neverForLocation. -->
@@ -58,6 +63,15 @@
             android:name=".service.PhenixLocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <service
+            android:name=".data.server.UploadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".data.server.UpdateInstaller$InstallResultReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

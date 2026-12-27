@@ -49,6 +49,15 @@ class ServerTest {
         assertEquals(sha, m.entry("map")!!.sha256)
         assertNull(m.entry("roads"))
         assertTrue("tunnels" in ServerFormats.KNOWN_KINDS)
+        val regional = ServerFormats.parseResourceManifest(
+            """{"files":[{"kind":"map","name":"overview.pmtiles","role":"overview","size":10,"sha256":"$sha"},{"kind":"roads","name":"roads-moscow.bin.gz","region":"moscow","size":11,"sha256":"$sha"}]}""",
+        )
+        assertEquals("overview", regional.files[0].role)
+        assertEquals("moscow", regional.files[1].region)
+        assertEquals("map:overview", regional.files[0].installKey)
+        assertThrows(IllegalArgumentException::class.java) {
+            ServerFormats.parseResourceManifest("""{"files":[{"kind":"map","name":"x.pmtiles","region":"../x","size":10,"sha256":"$sha"}]}""")
+        }
         assertThrows(IllegalArgumentException::class.java) {
             ServerFormats.parseResourceManifest("""{"files":[{"kind":"map","name":"../x","size":10,"sha256":"$sha"}]}""")
         }
@@ -138,8 +147,10 @@ class ServerTest {
                         if (f == null) { ex.sendResponseHeaders(404, -1); ex.close(); return@createContext }
                         val range = ex.requestHeaders.getFirst("Range")
                         if (range != null) {
-                            val from = range.removePrefix("bytes=").removeSuffix("-").toInt()
-                            val part = f.copyOfRange(from, f.size)
+                            val spec = range.removePrefix("bytes=")
+                            val from = spec.substringBefore("-").toInt()
+                            val to = spec.substringAfter("-").toIntOrNull() ?: (f.size - 1)
+                            val part = f.copyOfRange(from, minOf(to + 1, f.size))
                             ex.sendResponseHeaders(206, part.size.toLong()); ex.responseBody.use { it.write(part) }
                         } else {
                             ex.sendResponseHeaders(200, f.size.toLong()); ex.responseBody.use { it.write(f) }
@@ -183,6 +194,10 @@ class ServerTest {
             client.download("resources/map.pmtiles", dest, data.size.toLong()) { d, _ -> lastProgress = d }
             assertEquals(ServerFormats.sha256Hex(data), ServerFormats.sha256Hex(dest))
             assertEquals(data.size.toLong(), lastProgress)
+
+            val slice = client.readRange("resources/map.pmtiles", 10, 19)
+            assertEquals(10, slice.size)
+            assertEquals(data[10], slice[0])
 
             fake.files["resources/manifest.json"] = """{"files":[]}""".toByteArray()
             assertEquals("""{"files":[]}""", client.getText("resources/manifest.json"))

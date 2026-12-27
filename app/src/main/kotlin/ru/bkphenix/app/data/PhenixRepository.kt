@@ -93,6 +93,7 @@ import ru.bkphenix.app.data.cells.AssetCellTowerDatabase
 import ru.bkphenix.app.data.cells.CellDatabaseInfo
 import ru.bkphenix.core.radio.EmptyCellTowerDatabase
 import ru.bkphenix.core.radio.LearnedCellDatabase
+import ru.bkphenix.core.map.EuropeanRussia
 
 /** Внутренности эпохи для «Диагностики» и журнала: запреты, датчики, счисление, вышки. */
 data class EpochDiagnostics(
@@ -187,6 +188,7 @@ class PhenixRepository(
     private val _diagnostics = MutableStateFlow<EpochDiagnostics?>(null)
     val diagnostics: StateFlow<EpochDiagnostics?> = _diagnostics.asStateFlow()
     @Volatile private var lastCellFix: ru.bkphenix.core.model.PositionObservation? = null
+    @Volatile private var loadedMapRegion: String? = null
     /** Итог вертикальной проверки последней эпохи: высоты ГНСС, рельефа, барометра и расхождение. */
     val verticalCheck: StateFlow<VerticalCheck?> = _verticalCheck.asStateFlow()
     /** Итог привязки последней эпохи: исходная точка, точка на дороге, расстояние до дороги. */
@@ -650,9 +652,20 @@ class PhenixRepository(
         )
     }
 
+    private fun ensureRegionData(point: GeoPoint?) {
+        val region = point?.let { EuropeanRussia.regionAt(it) } ?: return
+        if (region.id == loadedMapRegion) return
+        loadedMapRegion = region.id
+        scope.launch {
+            roads?.loadRegion(region.id)
+            terrain?.loadRegion(region.id)
+        }
+    }
+
     private fun solveEpoch() {
         val now = clock()
         core.motionMode = motionMode
+        ensureRegionData(_solution.value?.point ?: lastGps?.let { GeoPoint(it.latitude, it.longitude) })
         gnssProfiles.observe(
             nowElapsedMs = realtime(),
             lastFixElapsedMs = lastGpsElapsedMs,

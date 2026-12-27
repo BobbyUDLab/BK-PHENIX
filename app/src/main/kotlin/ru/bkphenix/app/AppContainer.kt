@@ -6,6 +6,7 @@ import android.os.PowerManager
 import ru.bkphenix.app.data.PhenixRepository
 import ru.bkphenix.app.data.cells.AssetCellTowerDatabase
 import ru.bkphenix.app.data.map.MapFileStore
+import ru.bkphenix.app.data.map.PmTilesGateway
 import ru.bkphenix.app.data.log.GnssLoggerFormat
 import ru.bkphenix.app.data.log.RawLogRecorder
 import ru.bkphenix.app.data.source.BleDataSource
@@ -82,6 +83,10 @@ class AppContainer(context: Context) {
     }
 
     val mapFiles: MapFileStore by lazy { MapFileStore(app) }
+
+    val mapGateway: PmTilesGateway by lazy {
+        PmTilesGateway(File(app.cacheDir, "maps"), mapFiles, { serverSync.client() }, { serverSync.remoteMapName(it) }).also { it.start() }
+    }
 
     val roadGraphs: RoadGraphStore by lazy { RoadGraphStore(app) }
 

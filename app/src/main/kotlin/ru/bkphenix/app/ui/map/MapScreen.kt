@@ -75,6 +75,8 @@ import org.maplibre.android.maps.Style
 import ru.bkphenix.app.R
 import ru.bkphenix.app.ui.components.AnchorPrompt
 import ru.bkphenix.app.data.map.MapFileState
+import ru.bkphenix.app.data.map.MapStyleComposer
+import ru.bkphenix.core.map.EuropeanRussia
 import ru.bkphenix.app.data.roads.RoadGraphState
 import ru.bkphenix.app.data.terrain.TerrainState
 import ru.bkphenix.app.data.tunnels.TunnelState
@@ -102,8 +104,9 @@ fun MapScreen(viewModel: MapViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importMap)
     }
-    when (val f = mapFile) {
-        is MapFileState.Ready -> MapContent(viewModel, f.file, onReimport = { picker.launch(arrayOf("*/*")) })
+    val canShow = mapFile is MapFileState.Ready || viewModel.mapAvailable()
+    when {
+        canShow -> MapContent(viewModel, onReimport = { picker.launch(arrayOf("*/*")) })
         else -> Column(
             Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -111,12 +114,12 @@ fun MapScreen(viewModel: MapViewModel) {
         ) {
             Text(stringResource(R.string.map_missing_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.map_missing_text), style = MaterialTheme.typography.bodyMedium)
-            when (f) {
+            when (val f = mapFile) {
                 is MapFileState.Importing -> Text(stringResource(R.string.map_importing, f.copiedBytes / (1 shl 20)))
                 is MapFileState.Failed -> Text(f.message, color = MaterialTheme.colorScheme.error)
                 else -> Unit
             }
-            Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = f !is MapFileState.Importing) {
+            Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = mapFile !is MapFileState.Importing) {
                 Text(stringResource(R.string.map_import))
             }
         }
@@ -124,7 +127,7 @@ fun MapScreen(viewModel: MapViewModel) {
 }
 
 @Composable
-private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Unit) {
+private fun MapContent(viewModel: MapViewModel, onReimport: () -> Unit) {
     val context = LocalContext.current
     val solution by viewModel.solution.collectAsStateWithLifecycle()
     val held by viewModel.held.collectAsStateWithLifecycle()
@@ -142,6 +145,7 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
     val tunnelPassage by viewModel.tunnelPassage.collectAsStateWithLifecycle()
     val snap by viewModel.snapDecision.collectAsStateWithLifecycle()
     val snappedTrack by viewModel.snappedTrack.collectAsStateWithLifecycle()
+    val mapFile by viewModel.mapFile.collectAsStateWithLifecycle()
     val terrainPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importTerrain)
     }
@@ -191,12 +195,39 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
 
     // Стиль карты следует за темой: при смене темы стиль и слои приложения ставятся заново.
     val oled = LocalIsOled.current
-    LaunchedEffect(map, oled) {
+    val selectedRegion by viewModel.selectedRegion.collectAsStateWithLifecycle()
+    val heldForRegion by viewModel.held.collectAsStateWithLifecycle()
+    LaunchedEffect(heldForRegion) {
+        heldForRegion?.point?.let { p ->
+            EuropeanRussia.regionAt(p)?.id?.let { viewModel.selectRegion(it) }
+        }
+    }
+    LaunchedEffect(map, oled, selectedRegion, mapFile) {
         val m = map ?: return@LaunchedEffect
+        if (viewModel.serverConnected) {
+            (context.applicationContext as ru.bkphenix.app.PhenixApplication).container.serverSync.refreshResources()
+        }
         style = null
         val asset = if (oled) "map/style-ru-dark.json" else "map/style-ru.json"
-        val json = context.assets.open(asset).bufferedReader().use { it.readText() }
-            .replace("{PMTILES}", "file://${file.absolutePath}")
+        val base = context.assets.open(asset).bufferedReader().use { it.readText() }
+        val store = viewModel.mapFilesStore
+        val gw = viewModel.tilesGateway
+        val overviewUrl = when {
+            store.hasOverview() || viewModel.serverConnected -> gw.url("overview.pmtiles")
+            else -> null
+        }
+        val detailFile = store.detailFile(selectedRegion)
+        val detailUrl = when {
+            detailFile != null -> "file://${detailFile.absolutePath}"
+            viewModel.serverConnected -> gw.url("region-$selectedRegion.pmtiles")
+            store.hasLegacy() -> "file://${store.file.absolutePath}"
+            else -> null
+        }
+        val json = if (overviewUrl == null && detailUrl != null && detailUrl.startsWith("file:")) {
+            base.replace("{PMTILES}", detailUrl)
+        } else {
+            MapStyleComposer.compose(base, overviewUrl, detailUrl)
+        }
         m.setStyle(Style.Builder().fromJson(json)) { s ->
             MapLayers.install(s, oled)
             style = s
@@ -316,6 +347,17 @@ private fun MapContent(viewModel: MapViewModel, file: File, onReimport: () -> Un
                     }
                     LayerItem(R.drawable.ic_map, stringResource(R.string.map_layer_map), stringResource(R.string.map_layer_ready)) {
                         layersOpen = false; onReimport()
+                    }
+                    EuropeanRussia.regions.forEach { region ->
+                        LayerItem(
+                            R.drawable.ic_map,
+                            region.title,
+                            if (viewModel.mapFilesStore.hasRegion(region.id)) stringResource(R.string.map_layer_ready)
+                            else stringResource(R.string.map_region_choose),
+                        ) {
+                            layersOpen = false
+                            viewModel.selectRegion(region.id)
+                        }
                     }
                     LayerItem(
                         R.drawable.ic_layers, stringResource(R.string.map_layer_sources),

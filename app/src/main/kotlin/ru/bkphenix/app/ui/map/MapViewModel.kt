@@ -17,6 +17,10 @@ import ru.bkphenix.app.data.PhenixRepository
 import ru.bkphenix.app.data.log.RawLogState
 import ru.bkphenix.app.data.map.MapFileState
 import ru.bkphenix.app.data.map.MapFileStore
+import ru.bkphenix.app.data.map.PmTilesGateway
+import ru.bkphenix.app.data.server.ServerSync
+import ru.bkphenix.core.map.EuropeanRussia
+import ru.bkphenix.core.map.MapRegion
 import ru.bkphenix.app.data.roads.RoadGraphState
 import ru.bkphenix.app.data.roads.RoadGraphStore
 import ru.bkphenix.app.data.terrain.TerrainState
@@ -52,9 +56,21 @@ class MapViewModel(
     private val roadGraphs: RoadGraphStore,
     private val terrainFiles: TerrainStore,
     private val tunnelFiles: TunnelStore,
+    private val gateway: PmTilesGateway,
+    private val serverSync: ServerSync,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     val mapFile: StateFlow<MapFileState> = mapFiles.state
+    val mapFilesStore: MapFileStore get() = mapFiles
+    val tilesGateway: PmTilesGateway get() = gateway
+    val serverConnected: Boolean get() = serverSync.state.value.connected
+    private val _selectedRegion = MutableStateFlow(EuropeanRussia.LEGACY_REGION_ID)
+    val selectedRegion: StateFlow<String> = _selectedRegion.asStateFlow()
+    val regions: List<MapRegion> = EuropeanRussia.regions
+
+    fun selectRegion(id: String) { _selectedRegion.value = id }
+
+    fun mapAvailable(): Boolean = mapFiles.anyLocalMap() || serverSync.state.value.connected
     val solution: StateFlow<PhenixSolution?> = repository.solution
     val recording: StateFlow<TrackRecordingState> = recorder.state
     val roadGraph: StateFlow<RoadGraphState> = roadGraphs.state
@@ -171,5 +187,13 @@ class MapViewModel(
 
     fun importMap(uri: Uri) {
         viewModelScope.launch { mapFiles.import(uri) }
+    }
+
+    fun importOverview(uri: Uri) {
+        viewModelScope.launch { mapFiles.importOverview(uri) }
+    }
+
+    fun importRegionMap(uri: Uri) {
+        viewModelScope.launch { mapFiles.importRegion(_selectedRegion.value, uri) }
     }
 }

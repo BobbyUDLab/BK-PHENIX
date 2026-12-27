@@ -22,7 +22,14 @@ public data class ResourceEntry(
     val version: String,
     val size: Long,
     val sha256: String,
-)
+    /** Регион подробной карты, дорог или рельефа; пусто — обзор или прежний одиночный файл. */
+    val region: String = "",
+    /** `overview` — обзор всей территории; иначе подробный или прежний файл. */
+    val role: String = "",
+) {
+    public val installKey: String
+        get() = listOf(kind, role, region).filter { it.isNotEmpty() }.joinToString(":")
+}
 
 public data class ResourceManifest(val generated: String, val files: List<ResourceEntry>) {
     public fun entry(kind: String): ResourceEntry? = files.firstOrNull { it.kind == kind }
@@ -50,6 +57,7 @@ public object ServerFormats {
     public val KNOWN_KINDS: Set<String> = setOf("map", "roads", "terrain", "tunnels")
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
+    private val REGION_ID = Regex("^[a-z0-9-]{1,32}$")
 
     /**
      * Адрес сервера: только HTTPS, без параметров и фрагментов; завершающий «/» убирается.
@@ -79,10 +87,14 @@ public object ServerFormats {
                 version = f.str("version") ?: "",
                 size = f.num("size")?.toLong() ?: throw IllegalArgumentException("нет size"),
                 sha256 = f.str("sha256")?.lowercase() ?: throw IllegalArgumentException("нет sha256"),
+                region = f.str("region") ?: "",
+                role = f.str("role") ?: "",
             )
             require(isSafeName(e.name)) { "недопустимое имя файла: ${e.name}" }
             require(e.size > 0) { "размер должен быть > 0: ${e.name}" }
             require(HEX64.matches(e.sha256)) { "неверный SHA-256: ${e.name}" }
+            require(e.region.isEmpty() || e.region.matches(REGION_ID)) { "недопустимый регион: ${e.region}" }
+            require(e.role.isEmpty() || e.role == "overview" || e.role == "detail") { "недопустимая роль: ${e.role}" }
             e
         }
         return ResourceManifest(root.str("generated") ?: "", files)

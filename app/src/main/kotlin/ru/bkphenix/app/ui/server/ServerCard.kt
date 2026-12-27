@@ -145,7 +145,7 @@ private fun ResourcesBlock(state: ServerState, sync: ServerSync) {
         Text("Карта и ресурсы", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
         TextButton(onClick = sync::refreshResources) { Text("Проверить") }
     }
-    state.resources.forEach { row -> ResourceLine(row) { sync.downloadResource(row.kind) } }
+    state.resources.forEach { row -> ResourceLine(row) { sync.downloadResourceKey(row.key) } }
     state.resourcesMessage?.let { EmptyHint(it) }
 }
 

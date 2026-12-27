@@ -35,18 +35,48 @@ class RoadGraphStore(context: Context) {
 
     @Volatile var graph: RoadGraph? = null
         private set
+    @Volatile var loadedRegion: String? = null
+        private set
 
-    suspend fun load() = withContext(Dispatchers.IO) {
-        if (graph != null || !file.isFile) return@withContext
+    fun regionFile(id: String): File = File(dir, "roads-$id.bin.gz")
+    fun hasRegion(id: String): Boolean = regionFile(id).isFile || (id == "moscow" && file.isFile)
+
+    suspend fun load() = loadFile(if (file.isFile) file else null, null)
+
+    /** Грузит граф региона текущей точки; прежний граф выгружается — вся территория в память не помещается. */
+    suspend fun loadRegion(id: String) {
+        val regional = regionFile(id)
+        val target = when {
+            regional.isFile -> regional
+            id == "moscow" && file.isFile -> file
+            else -> null
+        }
+        if (loadedRegion == id && graph != null) return
+        loadFile(target, id)
+    }
+
+    private suspend fun loadFile(target: File?, region: String?) = withContext(Dispatchers.IO) {
+        if (target == null || !target.isFile) {
+            if (region != null && loadedRegion != region) {
+                graph = null
+                loadedRegion = region
+                _state.value = RoadGraphState.Missing
+            }
+            return@withContext
+        }
+        if (graph != null && loadedRegion == region && region != null) return@withContext
         _state.value = RoadGraphState.Loading
         _state.value = try {
-            val g = read(file)
+            val g = read(target)
             graph = g
+            loadedRegion = region
             RoadGraphState.Ready(g.nodeCount, g.segmentCount)
         } catch (e: Exception) {
             Log.w("BkPhenix", "Дорожный граф не загружен", e)
+            graph = null
             RoadGraphState.Failed(e.message ?: "файл повреждён")
         } catch (e: OutOfMemoryError) {
+            graph = null
             RoadGraphState.Failed("не хватает памяти для графа")
         }
     }
@@ -79,6 +109,20 @@ class RoadGraphStore(context: Context) {
             tmp.delete()
             _state.value = graph?.let { RoadGraphState.Ready(it.nodeCount, it.segmentCount) } ?: RoadGraphState.Failed(e.message ?: "ошибка импорта")
         }
+    }
+
+    suspend fun adoptRegion(id: String, downloaded: File) = withContext(Dispatchers.IO) {
+        _state.value = RoadGraphState.Loading
+        val g = try { read(downloaded) } catch (e: Exception) {
+            throw IOException("это не дорожный граф BKRG: ${e.message}")
+        }
+        dir.mkdirs()
+        val dest = regionFile(id)
+        dest.delete()
+        if (!downloaded.renameTo(dest)) throw IOException("не удалось сохранить файл")
+        graph = g
+        loadedRegion = id
+        _state.value = RoadGraphState.Ready(g.nodeCount, g.segmentCount)
     }
 
     /** Принимает скачанный с сервера и проверенный файл: проверяет формат, загружает и перемещает на место. */
